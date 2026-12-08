@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include <stddef.h>
 
 #include "hardware/flash.h"
@@ -16,52 +21,43 @@ settings_t default_settings = {
     .video_out_type = VIDEO_OUT_TYPE_DEF,
     .video_out_mode = VIDEO_OUT_MODE_DEF,
     .scanlines_mode = false,
-    .buffering_mode = false,
-    .cap_sync_mode = CAP_SYNC_MODE_DEF,
-    .frequency = FREQUENCY_DEF,
-    .ext_clk_divider = EXT_CLK_DIVIDER_DEF,
+    .buffering_mode = true,
+    .frame_blend = false,
+    .scandoubler_mode = SCANDOUBLER_MODE_DEF,
+    .video_sync_mode = VIDEO_SYNC_MODE_DEF,
+    .allow_512x192 = ALLOW_512X192_DEF,
+    .pin_inversion_mask = PIN_INVERSION_MASK_DEF,
     .delay = DELAY_DEF,
     .shX = shX_DEF,
     .shY = shY_DEF,
-
-#if defined(BOARD_LEO_V2) || defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-    .video_sync_mode = true,
-    .pin_inversion_mask = (1 << CAP_VS) | PIN_INVERSION_MASK_DEF,
-#else
-    .video_sync_mode = false,
-    .pin_inversion_mask = PIN_INVERSION_MASK_DEF,
-#endif
-
-#ifdef OSD_FF_ENABLE
-    .ff_osd_config = {
-
-#if defined(BOARD_LEO_V2) || defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-        .enabled = true,
-#else
-        .enabled = false,
-#endif
-
-        .i2c_protocol = true,
-        .cols = FF_OSD_COLUMNS_MAX,
-        .rows = 3,
-        .h_position = 3,
-        .v_position = false,
-    },
-#endif
-
-#if defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-    .hw_config = {
-        .rom_bank = HW_ROM_BANK_DEF,
-        .ram_size = HW_RAM_SIZE_DEF,
-        .gotek_drive = HW_GOTEK_DRIVE_DEF,
-    },
-#endif
-
+    .delay_mono = DELAY_MONO_DEF,
+    .shX_mono = shX_MONO_DEF,
+    .shY_mono = shY_MONO_DEF,
     .crc = 0,
 };
 
 void check_settings(settings_t *settings)
 {
+  volatile uint8_t *raw_scanlines = (volatile uint8_t *)&settings->scanlines_mode;
+  *raw_scanlines = (*raw_scanlines != 0) ? 1 : 0;
+
+  volatile uint8_t *raw_buf = (volatile uint8_t *)&settings->buffering_mode;
+  *raw_buf = (*raw_buf != 0) ? 1 : 0;
+
+  volatile uint8_t *raw_blend = (volatile uint8_t *)&settings->frame_blend;
+  *raw_blend = (*raw_blend != 0) ? 1 : 0;
+
+  volatile uint8_t *raw_scandoubler = (volatile uint8_t *)&settings->scandoubler_mode;
+  *raw_scandoubler = (*raw_scandoubler != 0) ? 1 : 0;
+
+  volatile uint8_t *raw_sync = (volatile uint8_t *)&settings->video_sync_mode;
+  *raw_sync = (*raw_sync != 0) ? 1 : 0;
+
+  volatile uint8_t *raw_allow_512 = (volatile uint8_t *)&settings->allow_512x192;
+  *raw_allow_512 = (*raw_allow_512 != 0) ? 1 : 0;
+
+  settings->pin_inversion_mask &= PIN_INVERSION_MASK;
+
   if (settings->video_out_type > VIDEO_OUT_TYPE_MAX ||
       settings->video_out_type < VIDEO_OUT_TYPE_MIN)
     settings->video_out_type = VIDEO_OUT_TYPE_DEF;
@@ -70,18 +66,6 @@ void check_settings(settings_t *settings)
       (settings->video_out_type == DVI && settings->video_out_mode > VIDEO_MODE_DVI_MAX) || // DVI mode supports resolutions up to VIDEO_MODE_DVI_MAX
       settings->video_out_mode < VIDEO_OUT_MODE_MIN)
     settings->video_out_mode = VIDEO_OUT_MODE_DEF;
-
-  if (settings->cap_sync_mode > CAP_SYNC_MODE_MAX ||
-      settings->cap_sync_mode < CAP_SYNC_MODE_MIN)
-    settings->cap_sync_mode = CAP_SYNC_MODE_DEF;
-
-  if (settings->frequency > FREQUENCY_MAX ||
-      settings->frequency < FREQUENCY_MIN)
-    settings->frequency = FREQUENCY_DEF;
-
-  if (settings->ext_clk_divider > EXT_CLK_DIVIDER_MAX ||
-      settings->ext_clk_divider < EXT_CLK_DIVIDER_MIN)
-    settings->ext_clk_divider = EXT_CLK_DIVIDER_DEF;
 
   if (settings->delay > DELAY_MAX ||
       settings->delay < DELAY_MIN)
@@ -95,42 +79,17 @@ void check_settings(settings_t *settings)
       settings->shY < shY_MIN)
     settings->shY = shY_DEF;
 
-  if (settings->pin_inversion_mask & ~PIN_INVERSION_MASK)
-  {
-    settings->pin_inversion_mask = PIN_INVERSION_MASK_DEF;
-    settings->scanlines_mode = false;
-    settings->buffering_mode = false;
-    settings->video_sync_mode = false;
-  }
+  if (settings->delay_mono > DELAY_MAX ||
+      settings->delay_mono < DELAY_MIN)
+    settings->delay_mono = DELAY_MONO_DEF;
 
-#ifdef OSD_FF_ENABLE
-  if (settings->ff_osd_config.cols < FF_OSD_COLUMNS_MIN)
-    settings->ff_osd_config.cols = FF_OSD_COLUMNS_MIN;
+  if (settings->shX_mono > shX_MONO_MAX ||
+      settings->shX_mono < shX_MONO_MIN)
+    settings->shX_mono = shX_MONO_DEF;
 
-  if (settings->ff_osd_config.cols > FF_OSD_COLUMNS_MAX)
-    settings->ff_osd_config.cols = FF_OSD_COLUMNS_MAX;
-
-  if (settings->ff_osd_config.rows < FF_OSD_ROWS_MIN)
-    settings->ff_osd_config.rows = FF_OSD_ROWS_MIN;
-
-  if (settings->ff_osd_config.rows > FF_OSD_ROWS_MAX)
-    settings->ff_osd_config.rows = FF_OSD_ROWS_MAX;
-
-  if (settings->ff_osd_config.h_position < 1)
-    settings->ff_osd_config.h_position = 1;
-
-  if (settings->ff_osd_config.h_position > 5)
-    settings->ff_osd_config.h_position = 5;
-#endif
-
-#if defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-  if (settings->hw_config.rom_bank < HW_ROM_BANK_MIN ||
-      settings->hw_config.rom_bank > HW_ROM_BANK_MAX)
-    settings->hw_config.rom_bank = HW_ROM_BANK_DEF;
-
-  if (settings->hw_config.gotek_drive > HW_GOTEK_DRIVE_MAX)
-    settings->hw_config.gotek_drive = HW_GOTEK_DRIVE_DEF;
-#endif
+  if (settings->shY_mono > shY_MONO_MAX ||
+      settings->shY_mono < shY_MONO_MIN)
+    settings->shY_mono = shY_MONO_DEF;
 
   settings->crc = calculate_settings_crc(settings);
 }

@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #pragma once
 
 #include <stdio.h>
@@ -9,43 +14,13 @@
 #include "pico.h"
 #include "pico/time.h"
 
-#define FW_VER "v1.8.4"
-
-#if PICO_RP2350
-#define FW_VERSION FW_VER " (PICO 2)"
-#else
+#define FW_VER "0.1"
 #define FW_VERSION FW_VER
-#endif
-
-#define GIT_REPO_URL_1 "https://github.com/"
-#define GIT_REPO_URL_2 "osemenyuk-114/"
-#define GIT_REPO_URL_3 "zx-rgbi-to-vga-hdmi"
-
-#if defined(BOARD_36LJU22) || defined(BOARD_RP2040_ZERO) || defined(BOARD_LEO_V2)
-
-#define VIDEO_OUTPUT_AUTO_DETECT
-
-#ifdef BOARD_36LJU22
-
-#define HW_VERSION "36LJU22"
-#define I2C_PIN_SDA 16
-#define I2C_PIN_SCL 17
-#define I2C_INST i2c0
-
-#else
-
-#ifdef BOARD_RP2040_ZERO
 #define HW_VERSION "RP2040 Zero"
-#else
-#define HW_VERSION "LEO v2"
-#endif
+#define GIT_REPO_URL_1 "https://github.com/Alex-Zor"
 
+#define VIDEO_OUTPUT_AUTO_DETECT
 #define WS2812_LED_ENABLE
-#define I2C_PIN_SDA 18
-#define I2C_PIN_SCL 19
-#define I2C_INST i2c1
-
-#endif
 
 #define DVI_PIN_D0 8
 #define DVI_PIN_CLK0 (DVI_PIN_D0 + 6)
@@ -54,130 +29,6 @@
 #define OSD_BTN_UP 26
 #define OSD_BTN_DOWN 27
 #define OSD_BTN_SEL 28
-
-#elif defined(BOARD_38LJE24) || defined(BOARD_38LJU24)
-
-#ifdef BOARD_38LJE24
-#define HW_VERSION "38LJE24"
-#else
-#define HW_VERSION "38LJU24"
-#endif
-
-#define VIDEO_OUTPUT_AUTO_DETECT
-#define DVI_PINS_REVERSED // DVI pins are in reverse order (D0 is the last pin, D5 is the first)
-#define DVI_PIN_D0 14
-#define DVI_PIN_CLK0 12
-#define VGA_PINS_SWAPPED // VGA R and B pins are swapped
-#define VGA_PIN_D0 DVI_PIN_CLK0
-#define CAP_PIN_D0 5
-#define OSD_BTN_UP 26
-#define OSD_BTN_DOWN 27
-#define OSD_BTN_SEL 28
-#define I2C_PIN_SDA 20
-#define I2C_PIN_SCL 21
-#define I2C_INST i2c0
-#define PS2_PIN_DATA 1
-#define PS2_PIN_CLK 0
-#define KBD_PIN_DATA 2
-#define KBD_PIN_CLK 3
-#define KBD_PIN_STB 4
-
-#elif defined(BOARD_11XGA24_1) || defined(BOARD_11XGA24_2)
-
-#define HW_VERSION "11XGA24"
-#define DVI_PINS_REVERSED // DVI pins are in reverse order (D0 is the last pin, D5 is the first)
-#define VGA_PINS_SWAPPED  // VGA R and B pins are swapped
-
-#ifdef BOARD_11XGA24_1
-
-#define DVI_PIN_D0 2
-#define DVI_PIN_CLK0 0
-#define VGA_PIN_D0 8
-
-#else
-
-#define DVI_PIN_D0 10
-#define DVI_PIN_CLK0 8
-#define VGA_PIN_D0 0
-
-#endif
-
-#define CAP_PIN_D0 16
-#define OSD_BTN_UP 26
-#define OSD_BTN_DOWN 27
-#define OSD_BTN_SEL 28
-
-#elif defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-
-#define VIDEO_OUTPUT_AUTO_DETECT
-#define SPI_KB_ENABLE
-#define HW_CONFIG_ENABLE
-
-#ifdef BOARD_LEO_V3
-
-#define HW_VERSION "LEO v3.0"
-#define WS2812_LED_ENABLE
-#define I2C_PIN_SDA 18
-#define I2C_PIN_SCL 19
-#define I2C_INST i2c1
-
-#else
-
-#define HW_VERSION "LEO v3.0.2040BT"
-#define I2C_PIN_SDA 16
-#define I2C_PIN_SCL 17
-#define I2C_INST i2c0
-// Not used in this board variant, but defined and pulled up to avoid Gotek menu navigation issues
-#define HW_GOTEK_BTN_L 18
-#define HW_GOTEK_BTN_R 19
-
-#endif
-
-#define DVI_PIN_D0 8
-#define DVI_PIN_CLK0 (DVI_PIN_D0 + 6)
-#define VGA_PIN_D0 DVI_PIN_D0
-#define CAP_PIN_D0 0
-
-// Buttons are not connected to GPIOs on LEO v3.0, so use the same GPIOs as the ROM bank pins for OSD buttons
-// Inputs are internally overriden and are read as HIGH to avoid OSD menu navigation issues
-#define NO_OSD_BUTTONS
-#define OSD_BTN_UP 20
-#define OSD_BTN_DOWN 21
-#define OSD_BTN_SEL 22
-
-#define PS2_PIN_DATA 29
-#define PS2_PIN_CLK 28
-#define KBD_PIN_DATA 7
-#define KBD_PIN_CLK 26
-#define KBD_PIN_STB 27
-
-#define HW_PIN_ROM_BANK_D0 20
-#define HW_PIN_ROM_BANK_D1 21
-#define HW_PIN_ROM_BANK_D2 22
-#define HW_PIN_GOTEK_DRIVE_D0 23
-#define HW_PIN_GOTEK_DRIVE_D1 24
-#define HW_PIN_RAM_SIZE 25
-
-#elif defined(BOARD_09LJV23)
-
-#define HW_VERSION "09LJV23"
-#define VIDEO_OUTPUT_AUTO_DETECT
-#define DVI_PIN_D0 7
-#define DVI_PIN_CLK0 (DVI_PIN_D0 + 6)
-#define VGA_PIN_D0 DVI_PIN_D0
-#define CAP_PIN_D0 0
-#define OSD_BTN_UP 26
-#define OSD_BTN_DOWN 27
-#define OSD_BTN_SEL 28
-#define I2C_PIN_SDA 16
-#define I2C_PIN_SCL 17
-#define I2C_INST i2c0
-
-#else
-
-#error "Unsupported board variant. Please define the board variant in CMakeLists.txt."
-
-#endif
 
 // capture pins bit positions
 #define CAP_B 0
@@ -209,17 +60,6 @@
 #define DREQ_PIO_CAP DREQ_PIO1_RX0
 #define SM_CAP 0
 
-#define PIO_PS2 pio1
-// Use IRQ index 1 (PIO1_IRQ_1) to avoid conflicts with capture SM
-#define PIO_PS2_IRQ PIO1_IRQ_1
-#define SM_PS2 1
-
-#define PIO_CH446Q pio1
-#define SM_CH446Q 2
-
-#define PIO_SPI pio1
-#define SM_SPI 2
-
 // PIO and SM for WS2812B RGB LED (on PIO0 to avoid PIO1 memory pressure)
 #define PIO_WS2812 pio0
 #define SM_WS2812 2
@@ -242,56 +82,19 @@ typedef enum video_out_mode_t
   MODE_1024x768_60Hz_d4,
   MODE_1280x1024_60Hz_d3,
   MODE_1280x1024_60Hz_d4,
-  VIDEO_MODE_MAX = MODE_1280x1024_60Hz_d4,
+  MODE_768x576_60Hz,
+  VIDEO_MODE_MAX = MODE_768x576_60Hz,
 } video_out_mode_t;
 
 #define VIDEO_MODE_DVI_MAX MODE_720x576_50Hz
 
-typedef enum cap_sync_mode_t
+typedef enum capture_mode_t
 {
-  SYNC_MODE_MIN,
-  SELF = SYNC_MODE_MIN,
-  EXT,
-  SYNC_MODE_MAX = EXT,
-} cap_sync_mode_t;
-
-#ifdef OSD_FF_ENABLE
-typedef struct ff_osd_config_t
-{
-  bool enabled;
-  bool i2c_protocol; // false = LCD_HD44780, true = FlashFloppy
-  uint16_t cols;
-  uint16_t rows;
-  uint8_t h_position; // 1=left, 2=left-center, 3=center, 4=center-right, 5=right
-  bool v_position;    // false = at the top, true = at the bottom of the screen
-} ff_osd_config_t;
-
-#define FF_OSD_COLUMNS_MIN 16
-#define FF_OSD_COLUMNS_MAX 40
-#define FF_OSD_ROWS_MIN 2
-#define FF_OSD_ROWS_MAX 4
-
-#endif
-
-#ifdef HW_CONFIG_ENABLE
-typedef struct hw_config_t
-{
-  uint8_t rom_bank;    // 1-8
-  bool ram_size;       // false = 128KB, true = 1024KB
-  uint8_t gotek_drive; // 0 = OFF, 1 = A, 2 = B
-} hw_config_t;
-
-#define HW_ROM_BANK_MIN 1
-#define HW_GOTEK_DRIVE_MIN 0
-
-#define HW_ROM_BANK_MAX 8
-#define HW_GOTEK_DRIVE_MAX 2
-
-#define HW_ROM_BANK_DEF 1
-#define HW_RAM_SIZE_DEF true
-#define HW_GOTEK_DRIVE_DEF 1
-
-#endif
+  CAP_MODE_RGBI = 0,      // 7 MHz, 416x304, 4-bit RGBI
+  CAP_MODE_RGBI_3_5M,     // 3.5 MHz dual-edge DDR -> 7 MHz, 416x304, 4-bit RGBI
+  CAP_MODE_RGBI_14M_DIV2, // 14 MHz / 2 divider -> 7 MHz, 416x304, 4-bit RGBI
+  CAP_MODE_MONO,          // 14 MHz, 736x304, 1-bit monochrome (512x192)
+} capture_mode_t;
 
 typedef struct settings_t
 {
@@ -299,22 +102,25 @@ typedef struct settings_t
   video_out_mode_t video_out_mode;
   bool scanlines_mode;
   bool buffering_mode;
+  bool frame_blend;
+  bool scandoubler_mode;
   bool video_sync_mode;
-  cap_sync_mode_t cap_sync_mode;
-  uint32_t frequency;
-  int8_t ext_clk_divider;
+  bool allow_512x192;
+  uint8_t pin_inversion_mask;
   int8_t delay;
   int16_t shX;
   int16_t shY;
-  uint8_t pin_inversion_mask;
-#ifdef OSD_FF_ENABLE
-  ff_osd_config_t ff_osd_config;
-#endif
-#ifdef HW_CONFIG_ENABLE
-  hw_config_t hw_config;
-#endif
+  int8_t delay_mono;
+  int16_t shX_mono;
+  int16_t shY_mono;
   uint32_t crc;
 } settings_t;
+
+#define VIDEO_SYNC_MODE_DEF false // false = composite (CSYNC on HS), true = separate (HS + VS)
+#define SCANDOUBLER_MODE_DEF false
+#define ALLOW_512X192_DEF false
+#define PIN_INVERSION_MASK 0x7f
+#define PIN_INVERSION_MASK_DEF 0x00
 
 typedef struct video_mode_t
 {
@@ -339,63 +145,63 @@ typedef struct video_mode_t
 extern video_mode_t *video_modes[VIDEO_MODE_MAX + 1];
 
 extern uint8_t g_v_buf[];
+extern volatile capture_mode_t active_capture_mode;
+extern volatile capture_mode_t detected_capture_mode;
 
 // settings MIN values
 #define VIDEO_OUT_TYPE_MIN OUTPUT_TYPE_MIN
 #define VIDEO_OUT_MODE_MIN VIDEO_MODE_MIN
-#define CAP_SYNC_MODE_MIN SYNC_MODE_MIN
-#define FREQUENCY_MIN 6000000
-#define EXT_CLK_DIVIDER_MIN 1
 #define DELAY_MIN 0
 #define shX_MIN 0
 #define shY_MIN 0
+#define shX_MONO_MIN 0
+#define shY_MONO_MIN 0
 
 // settings MAX values
 #define VIDEO_OUT_TYPE_MAX OUTPUT_TYPE_MAX
 #define VIDEO_OUT_MODE_MAX VIDEO_MODE_MAX
-#define CAP_SYNC_MODE_MAX SYNC_MODE_MAX
-#define FREQUENCY_MAX 8000000
-#define EXT_CLK_DIVIDER_MAX 5
 #define DELAY_MAX 31
 #define shX_MAX 100
 #define shY_MAX 100
-#define PIN_INVERSION_MASK 0x7f
+#define shX_MONO_MAX 250
+#define shY_MONO_MAX 150
 
 // settings DEFAULT values
 #define VIDEO_OUT_TYPE_DEF VGA
 #define VIDEO_OUT_MODE_DEF MODE_640x480_60Hz
-#define CAP_SYNC_MODE_DEF SELF
-#define FREQUENCY_DEF 7000000
-#define EXT_CLK_DIVIDER_DEF 2
 #define DELAY_DEF 15
 #define shX_DEF 68
 #define shY_DEF 34
-#define PIN_INVERSION_MASK_DEF 0x00
+#define DELAY_MONO_DEF 15
+#define shX_MONO_DEF 136
+#define shY_MONO_DEF 34
 
 // video timing
 // 64 us - duration of a single scanline, 12 us - combined duration of the front porch, horizontal sync pulse, and back porch
 #define ACTIVE_VIDEO_TIME (64 - 12)
 
-// video buffer
-// width of the video buffer is calculated as max captured line length in pixels
-#define V_BUF_W (ACTIVE_VIDEO_TIME * (FREQUENCY_MAX / 1000000))
+// RGBI (7 MHz) video buffer: 4-bit per pixel (2 pixels per byte), triple buffer (416x304)
+// When frame_blend is enabled in RGBI mode, g_v_buf is partitioned into 4 buffers of 328x288
+// (4 * 164 * 288 = 188,928 B <= V_BUF_SZ * 3 = 189,696 B) for tear-free 2-frame averaging.
+#define RGBI_FREQ_MHZ 8
+#define V_BUF_W (ACTIVE_VIDEO_TIME * RGBI_FREQ_MHZ)
 #define V_BUF_H 304
-#define V_BUF_SZ (V_BUF_H * V_BUF_W / 2)
+#define V_BUF_STRIDE (V_BUF_W / 2)
+#define V_BUF_SZ (V_BUF_H * V_BUF_STRIDE)
 
-// enable scanlines on 640x480 and 800x600 resolutions
-// not enabled due to reduced image brightness and uneven line thickness caused by monitor scaler
-// #define SCANLINES_ENABLE_LOW_RES
+#define V_BUF_BLEND_W 328
+#define V_BUF_BLEND_H 288
+#define V_BUF_BLEND_STRIDE (V_BUF_BLEND_W / 2)
+#define V_BUF_BLEND_SZ (V_BUF_BLEND_H * V_BUF_BLEND_STRIDE)
+
+// Monochrome (14 MHz) video buffer: 1-bit per pixel (8 pixels per byte), triple buffer
+// 52 us * 14 MHz = 728 active pixels (rounded to 736 for 32-bit stride alignment)
+#define MONO_FREQ_MHZ 14
+#define MONO_ACTIVE_W (ACTIVE_VIDEO_TIME * MONO_FREQ_MHZ)
+#define MONO_BUF_W 736
+#define MONO_BUF_H 304
+#define MONO_BUF_STRIDE (MONO_BUF_W / 8)
+#define MONO_BUF_SZ (MONO_BUF_H * MONO_BUF_STRIDE)
 
 // select scanline thickness for the 1024x768 and 1280x1024 DIV4 video modes
-// thin - show scanline once every four lines
-// thick - show scanline twice in four lines
 #define SCANLINES_USE_THIN
-
-#if defined(OSD_MENU_ENABLE) || defined(OSD_FF_ENABLE)
-#define OSD_ENABLE
-#endif
-
-// Keyboard subsystem meta-flag: enabled if any keyboard backend is enabled
-#if defined(PS2_KBD_ENABLE) || defined(USB_KBD_ENABLE)
-#define KBD_ENABLE
-#endif

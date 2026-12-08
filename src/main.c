@@ -1,6 +1,11 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "pico/multicore.h"
-
 #include "pico/stdlib.h"
+#include "pico/stdio_usb.h"
 #include "hardware/vreg.h"
 
 #include "g_config.h"
@@ -9,32 +14,8 @@
 #include "settings.h"
 #include "v_buf.h"
 #include "video_output.h"
-
-#ifdef OSD_ENABLE
 #include "osd.h"
-#endif
-
-#ifdef OSD_FF_ENABLE
-#include "ff_osd.h"
-#endif
-
-#ifdef HW_CONFIG_ENABLE
-#include "hw_config.h"
-#endif
-
-#ifdef KBD_ENABLE
-#include "kbd.h"
-#endif
-
-#ifdef USB_KBD_ENABLE
-#include "tusb.h"
-#include "usb_kbd.h"
-#endif
-
-#ifdef SERIAL_MENU_ENABLE
-#include "pico/stdio_usb.h"
 #include "serial_menu.h"
-#endif
 
 settings_t settings;
 
@@ -48,172 +29,150 @@ volatile bool capture_active = false;
 
 void setup()
 {
-  vreg_set_voltage(VREG_VOLTAGE_1_25);
+  vreg_set_voltage(VREG_VOLTAGE_1_30);
   sleep_ms(100);
 
-#ifdef SERIAL_MENU_ENABLE
   stdio_init_all();
-#endif
-
-#ifdef USB_KBD_ENABLE
-  // Initialize TinyUSB Host directly (not tusb_init() which comes from
-  // pre-compiled libpico.a and is device-mode only).
-  tuh_init(0);
-#endif
 
   load_settings(&settings);
 
-#ifdef HW_CONFIG_ENABLE
-  hw_init(&settings.hw_config);
-#endif
-
-#ifdef VIDEO_OUTPUT_AUTO_DETECT
   settings.video_out_type = detect_video_output_type();
   check_settings(&settings);
-#endif
+  active_video_output = settings.video_out_type;
+
   set_buffering_mode(settings.buffering_mode);
+  set_scandoubler_mode(settings.scandoubler_mode && (settings.video_out_type == VGA));
+  set_frame_blend_mode(settings.frame_blend);
 
   // Initialize LED before video output so WS2812 PIO program claims offset 0 on PIO0
   led_init();
 
-  draw_welcome_screen(*(video_modes[settings.video_out_mode]));
+  draw_welcome_screen(*(video_modes[get_effective_video_out_mode()]));
   set_scanlines_mode();
   start_video_output(settings.video_out_type);
 
-#ifdef OSD_ENABLE
   osd_init();
-#endif
 
   start_core0 = true;
 }
 
 void loop()
 {
-#ifdef OSD_ENABLE
-  osd_update();
-#endif
-
-#ifdef SERIAL_MENU_ENABLE
-#ifdef OSD_ENABLE
-  if (!osd_state.visible)
-#endif
-    handle_serial_menu();
-#endif
-
-#ifdef USB_KBD_ENABLE
+  if (detected_capture_mode != active_capture_mode)
   {
-    static uint32_t last_usb_us = 0;
-    uint32_t now_us = time_us_32();
+    capture_mode_t new_mode = detected_capture_mode;
+    bool was_mono = (active_capture_mode == CAP_MODE_MONO);
+    bool is_mono = (new_mode == CAP_MODE_MONO);
 
-    if (now_us - last_usb_us >= 500)
+    if (was_mono != is_mono)
     {
-      usb_kbd_task();
-      last_usb_us = now_us;
+      stop_video_output();
+      capture_paused = true;
+      __dmb();
+      active_capture_mode = new_mode;
+      set_frame_blend_mode(settings.frame_blend);
+      __dmb();
+
+      restart_capture = true;
+      __dmb();
+      while (restart_capture)
+        tight_loop_contents();
+
+      start_video_output(active_video_output);
     }
+    else
+    {
+      video_output_blank = true;
+      capture_paused = true;
+      __dmb();
+      active_capture_mode = new_mode;
+      __dmb();
+
+      restart_capture = true;
+      __dmb();
+      while (restart_capture)
+        tight_loop_contents();
+
+      video_output_blank = false;
+    }
+
+    if (osd_state.menu_active)
+      osd_state.needs_redraw = true;
   }
-#endif
+
+  osd_update();
+
+  if (!osd_state.visible)
+    handle_serial_menu();
 }
 
-void __attribute__((weak)) setup1()
+void setup1()
 {
   while (!start_core0)
     sleep_ms(10);
 
-#ifdef OSD_FF_ENABLE
-  if (settings.ff_osd_config.enabled)
-    ff_osd_i2c_init();
-#endif
-
-#ifdef KBD_ENABLE
-  kbd_init();
-#endif
-
   start_capture();
 }
 
-void __attribute__((weak)) __not_in_flash_func(loop1())
+void __not_in_flash_func(loop1())
 {
   uint32_t frame_count_tmp1 = frame_count;
 
-#ifdef OSD_FF_ENABLE
-  if (ff_osd_needs_i2c_init)
-  {
-    ff_osd_i2c_init();
-    ff_osd_needs_i2c_init = false;
-  }
+  for (int i = 0; i < 20 && !stop_core1 && !restart_capture; i++)
+    sleep_ms(5);
 
-  //  Call osd_process frequently to keep up with I2C data
-  if (settings.ff_osd_config.enabled)
+  if (restart_capture)
   {
-    for (int i = 0; i < 100; i++)
-    {
-      ff_osd_i2c_process();
-      sleep_ms(1);
-    }
+    stop_capture();
+    clear_video_buffers();
+    start_capture();
+    restart_capture = false;
+    __dmb();
+    return;
   }
-  else
-    sleep_ms(100);
-#else
-  sleep_ms(100);
-#endif
-
-#ifdef KBD_ENABLE
-  // Timeout: turn off blue LED if no keyboard activity for this cycle
-  {
-    static uint32_t prev_kbd_cnt = 0;
-    uint32_t cnt = kbd_activity_cnt;
-    if (cnt == prev_kbd_cnt)
-      led_put(LED_B, 0);
-    prev_kbd_cnt = cnt;
-  }
-#endif
 
   if (frame_count > 1)
   {
+    static uint8_t no_signal_cnt = 0;
+
     led_put(LED_G, ((frame_count & 0x20) && capture_active) ? 16 : 0);
 
     if (frame_count == frame_count_tmp1)
     {
-      if (capture_active)
+      if (capture_active && ++no_signal_cnt >= 3)
       {
         capture_active = false;
-        draw_no_signal(*(video_modes[settings.video_out_mode]));
+        no_signal_cnt = 0;
+        draw_no_signal(*(video_modes[get_effective_video_out_mode()]));
       }
     }
-    else if (!capture_active)
-      capture_active = true;
+    else
+    {
+      no_signal_cnt = 0;
+      if (!capture_active)
+        capture_active = true;
+    }
   }
 
   if (stop_core1)
   {
-    core1_inactive = true;
-
-    __dmb();
-
     uint32_t ints = save_and_disable_interrupts();
+    core1_inactive = true;
+    __dmb();
 
     while (core1_inactive)
       __dmb();
 
     restore_interrupts_from_disabled(ints);
   }
-
-  if (restart_capture)
-  {
-    stop_capture();
-    start_capture();
-    restart_capture = false;
-  }
 }
 
 void main1()
 {
-  if (setup1)
-    setup1();
+  setup1();
 
   while (1)
-    if (loop1)
-      loop1();
+    loop1();
 }
 
 int main()

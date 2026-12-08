@@ -1,21 +1,43 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "g_config.h"
 #include "v_buf.h"
 #include "hardware/sync.h"
 
 extern settings_t settings;
 
-uint8_t *v_bufs[3] = {
+uint8_t *v_bufs[4] = {
     g_v_buf,
     g_v_buf + V_BUF_SZ,
     g_v_buf + (2 * V_BUF_SZ),
+    g_v_buf + (2 * V_BUF_SZ),
 };
 
-// Triple buffering state
+// Active RGBI buffer dimensions (3x 416x304 normal, 4x 328x288 when frame_blend_active)
+volatile uint16_t rgbi_buf_w = V_BUF_W;
+volatile uint16_t rgbi_buf_h = V_BUF_H;
+volatile uint16_t rgbi_buf_stride = V_BUF_STRIDE;
+volatile uint32_t rgbi_buf_sz = V_BUF_SZ;
+volatile bool frame_blend_active = false;
+volatile bool scandoubler_active = false;
+
+// Triple buffering state (when !frame_blend_active)
 // buf_is_free[i]: true = buffer available for capture, false = buffer ready for display
 volatile bool buf_is_free[] = {false, true, true};
 
 volatile uint8_t v_buf_in_idx = 0;  // Buffer index for capture (written in ISR)
 volatile uint8_t v_buf_out_idx = 0; // Buffer index for display
+
+// Quad-buffer tracking state (when frame_blend_active)
+static uint8_t blend_disp_prev = 0;
+static uint8_t blend_disp_curr = 0;
+static uint8_t blend_cap_latest = 0;
+static uint8_t blend_cap_in = 0;
+static uint8_t blend_valid_frames = 0;
+static spin_lock_t *v_buf_lock = NULL;
 
 bool buffering_mode = false;
 bool first_frame = true;
@@ -26,9 +48,16 @@ static inline uint8_t next_buf_idx(uint8_t idx)
   return (idx == 2) ? 0 : idx + 1;
 }
 
+static inline spin_lock_t *get_v_buf_lock(void)
+{
+  if (!v_buf_lock)
+    v_buf_lock = spin_lock_instance(spin_lock_claim_unused(true));
+  return v_buf_lock;
+}
+
 void *__not_in_flash_func(get_v_buf_out)()
 {
-  if (!buffering_mode || first_frame)
+  if (scandoubler_active || !buffering_mode || first_frame)
     return v_bufs[0];
 
   // Try next buffer
@@ -62,8 +91,82 @@ void *__not_in_flash_func(get_v_buf_out)()
   return v_bufs[v_buf_out_idx];
 }
 
+void __not_in_flash_func(get_v_buf_out_pair)(uint8_t **curr_buf, uint8_t **prev_buf)
+{
+  if (scandoubler_active || !frame_blend_active)
+  {
+    uint8_t *buf = (uint8_t *)get_v_buf_out();
+    *curr_buf = buf;
+    *prev_buf = buf;
+    return;
+  }
+
+  uint32_t irq_state = spin_lock_blocking(get_v_buf_lock());
+
+  if (blend_valid_frames == 0)
+  {
+    spin_unlock(v_buf_lock, irq_state);
+    *curr_buf = v_bufs[0];
+    *prev_buf = v_bufs[0];
+    return;
+  }
+
+  uint8_t latest = blend_cap_latest;
+
+  if (blend_valid_frames == 1)
+  {
+    blend_disp_curr = latest;
+    blend_disp_prev = latest;
+  }
+  else if (latest != blend_disp_curr)
+  {
+    blend_disp_prev = blend_disp_curr;
+    blend_disp_curr = latest;
+  }
+
+  *curr_buf = v_bufs[blend_disp_curr];
+  *prev_buf = v_bufs[blend_disp_prev];
+
+  spin_unlock(v_buf_lock, irq_state);
+}
+
 void *__not_in_flash_func(get_v_buf_in)()
 {
+  if (scandoubler_active)
+    return v_bufs[0];
+
+  if (frame_blend_active)
+  {
+    uint32_t irq_state = spin_lock_blocking(get_v_buf_lock());
+
+    if (first_frame)
+    {
+      first_frame = false;
+      blend_cap_in = 1;
+      spin_unlock(v_buf_lock, irq_state);
+      return v_bufs[1];
+    }
+
+    blend_cap_latest = blend_cap_in;
+    if (blend_valid_frames < 2)
+      blend_valid_frames++;
+
+    uint8_t next = (uint8_t)((blend_cap_in + 1) & 3);
+    for (int i = 0; i < 4; i++)
+    {
+      if (next != blend_disp_prev && next != blend_disp_curr && next != blend_cap_latest)
+      {
+        blend_cap_in = next;
+        spin_unlock(v_buf_lock, irq_state);
+        return v_bufs[next];
+      }
+      next = (uint8_t)((next + 1) & 3);
+    }
+
+    spin_unlock(v_buf_lock, irq_state);
+    return NULL;
+  }
+
   if (!buffering_mode)
     return v_bufs[0];
 
@@ -101,14 +204,85 @@ void set_buffering_mode(bool buf_mode)
   buffering_mode = buf_mode;
 }
 
-void clear_video_buffers()
+void set_scandoubler_mode(bool sc_mode)
 {
-  // clear all three video buffers
-  memset(g_v_buf, 0, 3 * V_BUF_SZ);
+  scandoubler_active = sc_mode;
+}
+
+void set_frame_blend_mode(bool blend_mode)
+{
+  // Claim spin lock outside ISRs so DMA handlers never call Flash spin_lock_claim_unused()
+  get_v_buf_lock();
+
+  bool enable = blend_mode && !scandoubler_active && (active_capture_mode != CAP_MODE_MONO);
+  frame_blend_active = enable;
+
+  if (enable)
+  {
+    rgbi_buf_w = V_BUF_BLEND_W;
+    rgbi_buf_h = V_BUF_BLEND_H;
+    rgbi_buf_stride = V_BUF_BLEND_STRIDE;
+    rgbi_buf_sz = V_BUF_BLEND_SZ;
+    for (int i = 0; i < 4; i++)
+      v_bufs[i] = g_v_buf + (i * V_BUF_BLEND_SZ);
+  }
+  else
+  {
+    rgbi_buf_w = V_BUF_W;
+    rgbi_buf_h = V_BUF_H;
+    rgbi_buf_stride = V_BUF_STRIDE;
+    rgbi_buf_sz = V_BUF_SZ;
+    for (int i = 0; i < 3; i++)
+      v_bufs[i] = g_v_buf + (i * V_BUF_SZ);
+    v_bufs[3] = v_bufs[2];
+  }
+}
+
+void __not_in_flash_func(clear_video_buffers)()
+{
+  if (active_capture_mode == CAP_MODE_MONO)
+  {
+    for (int i = 0; i < 3; i++)
+    {
+      uint32_t *p = (uint32_t *)v_bufs[i];
+      uint32_t *end = p + (MONO_BUF_SZ / 4);
+      while (p + 4 <= end)
+      {
+        p[0] = 0;
+        p[1] = 0;
+        p[2] = 0;
+        p[3] = 0;
+        p += 4;
+      }
+      while (p < end)
+        *p++ = 0;
+    }
+  }
+  else
+  {
+    uint32_t *p = (uint32_t *)g_v_buf;
+    uint32_t *end = p + ((3 * V_BUF_SZ) / 4);
+    while (p + 4 <= end)
+    {
+      p[0] = 0;
+      p[1] = 0;
+      p[2] = 0;
+      p[3] = 0;
+      p += 4;
+    }
+    while (p < end)
+      *p++ = 0;
+  }
 
   // Reset buffer indices
   v_buf_in_idx = 0;
   v_buf_out_idx = 0;
+
+  blend_disp_prev = 0;
+  blend_disp_curr = 0;
+  blend_cap_latest = 0;
+  blend_cap_in = 0;
+  blend_valid_frames = 0;
 
   // Initialize buffer states
   // Buffer 0: ready for display (capture will write here first)

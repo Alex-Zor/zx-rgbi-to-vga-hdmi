@@ -7,20 +7,9 @@
 #include "g_config.h"
 #include "osd.h"
 #include "font.h"
-
-#ifdef OSD_FF_ENABLE
-#include "ff_osd.h"
-#endif
-
-#ifdef OSD_MENU_ENABLE
 #include "osd_menu.h"
-#endif
 
-#ifdef KBD_ENABLE
-#include "osd_kbd.h"
-#endif
-
-#define DEBOUNCE_TIME_US 20000 // 20ms debounce (mechanical bounce filter only)
+#define DEBOUNCE_TIME_US 50000 // 50ms debounce (mechanical bounce filter only)
 #define REPEAT_DELAY_US 400000 // 400ms initial repeat delay
 #define REPEAT_RATE_US 80000   // 80ms repeat rate
 
@@ -57,6 +46,7 @@ uint8_t osd_text_heights[OSD_ROWS];
 
 osd_buttons_t osd_buttons = {0};
 static bool osd_buttons_block_until_release = false;
+static uint64_t osd_buttons_release_start_us = 0;
 
 const uint8_t (*osd_font)[8] = osd_font_style_1;
 
@@ -109,10 +99,7 @@ void osd_init()
     // Initialize buttons
     osd_buttons_init();
 
-#ifdef OSD_MENU_ENABLE
-    // Initialize menu-specific components
     osd_menu_init();
-#endif
 }
 
 void osd_set_position()
@@ -183,6 +170,9 @@ void osd_set_position()
 
     if (osd_mode.start_x + osd_half_w > h_visible_area)
         osd_mode.start_x = h_visible_area - osd_half_w;
+
+    if (active_capture_mode == CAP_MODE_MONO)
+        osd_mode.start_x &= ~3u;
 
     osd_mode.end_x = osd_mode.start_x + osd_half_w;
 
@@ -409,45 +399,26 @@ void osd_draw_char(uint8_t *buffer, uint16_t buf_width, uint16_t x, uint16_t y,
 
 void osd_update()
 {
-#ifdef OSD_MENU_ENABLE
-    // Menu OSD has higher priority
     osd_menu_update();
-
-    if (osd_state.menu_active)
-    {
-#ifdef OSD_FF_ENABLE
-        ff_osd_set_buttons(0);
-#endif
-        return;
-    }
-#endif
-
-#ifdef OSD_FF_ENABLE
-    ff_osd_update();
-#endif
 }
 
 void osd_buttons_init()
 {
-#ifndef NO_OSD_BUTTONS
-    // Configure button pins as inputs with pull-up
+    // Configure button pins as inputs with pull-up and hysteresis
     gpio_init(OSD_BTN_UP);
     gpio_set_dir(OSD_BTN_UP, GPIO_IN);
     gpio_pull_up(OSD_BTN_UP);
+    gpio_set_input_hysteresis_enabled(OSD_BTN_UP, true);
 
     gpio_init(OSD_BTN_DOWN);
     gpio_set_dir(OSD_BTN_DOWN, GPIO_IN);
     gpio_pull_up(OSD_BTN_DOWN);
+    gpio_set_input_hysteresis_enabled(OSD_BTN_DOWN, true);
 
     gpio_init(OSD_BTN_SEL);
     gpio_set_dir(OSD_BTN_SEL, GPIO_IN);
     gpio_pull_up(OSD_BTN_SEL);
-#else
-    // Set GPIO override for OSD buttons to HIGH (inactive state)
-    gpio_set_inover(OSD_BTN_UP, GPIO_OVERRIDE_HIGH);
-    gpio_set_inover(OSD_BTN_DOWN, GPIO_OVERRIDE_HIGH);
-    gpio_set_inover(OSD_BTN_SEL, GPIO_OVERRIDE_HIGH);
-#endif
+    gpio_set_input_hysteresis_enabled(OSD_BTN_SEL, true);
 
     // Initialize timing
     uint64_t current_time = time_us_64();
@@ -457,6 +428,7 @@ void osd_buttons_init()
 
     osd_buttons.sel_long_press_triggered = false;
     osd_buttons_block_until_release = false;
+    osd_buttons_release_start_us = 0;
 
     // Initialize menu timeout tracking
     osd_state.last_activity_time = current_time;
@@ -507,14 +479,12 @@ void osd_buttons_update()
                 // Check for SEL button long press (>5 seconds)
                 if (i == 2 && hold_duration > 5000000 && !osd_buttons.sel_long_press_triggered)
                 { // Trigger video output type toggle
-#ifdef OSD_MENU_ENABLE
                     osd_buttons.sel_long_press_triggered = true;
                     // Toggle video output type
                     extern settings_t settings;
                     extern video_out_type_t active_video_output;
                     extern void stop_video_output();
                     extern void start_video_output(video_out_type_t);
-                    extern void set_capture_frequency(uint32_t);
 
                     video_out_type_t new_type = (settings.video_out_type == DVI) ? VGA : DVI;
                     settings.video_out_type = new_type;
@@ -525,8 +495,6 @@ void osd_buttons_update()
                     {
                         stop_video_output();
                         start_video_output(settings.video_out_type);
-                        // Adjust capture frequency for new system clock
-                        set_capture_frequency(settings.frequency);
                     }
 
                     // Force menu redraw to show new output type
@@ -535,8 +503,10 @@ void osd_buttons_update()
                     // Don't process normal SEL press after long press
                     osd_buttons.sel_pressed = false;
                     continue;
-#endif
                 }
+
+                if (i == 2)
+                    continue; // Do not auto-repeat SEL button
 
                 uint64_t since_last_repeat = current_time - osd_buttons.last_repeat_time[i];
                 // Initial repeat delay, then accelerating repeat rate
@@ -564,10 +534,6 @@ void osd_buttons_update()
             osd_buttons.key_held[i] = false;
         }
     }
-
-#ifdef KBD_ENABLE
-    osd_kbd_apply_virtual();
-#endif
 }
 
 bool osd_button_pressed(uint8_t button)
@@ -619,6 +585,7 @@ void osd_clear_pressed_buttons()
 void osd_block_buttons_until_release()
 {
     osd_buttons_block_until_release = true;
+    osd_buttons_release_start_us = 0;
     osd_clear_pressed_buttons();
 }
 
@@ -632,20 +599,35 @@ bool osd_buttons_apply_release_block()
     if (!osd_buttons_block_until_release)
         return false;
 
+    uint64_t current_time = time_us_64();
+
     if (osd_any_button_held())
+    {
+        osd_buttons_release_start_us = 0;
+        osd_clear_pressed_buttons();
+        return true;
+    }
+
+    // Require all buttons to stay continuously released for DEBOUNCE_TIME_US
+    // so release-edge switch bounce cannot prematurely unblock or double-trigger.
+    if (osd_buttons_release_start_us == 0)
+    {
+        osd_buttons_release_start_us = current_time;
+        osd_clear_pressed_buttons();
+        return true;
+    }
+
+    if ((current_time - osd_buttons_release_start_us) < DEBOUNCE_TIME_US)
     {
         osd_clear_pressed_buttons();
         return true;
     }
 
-    // First fully-released frame after a block: re-arm debounce so a
-    // release-edge bounce cannot be interpreted as a fresh press.
-    uint64_t current_time = time_us_64();
-
     for (int i = 0; i < 3; i++)
         osd_buttons.last_press_time[i] = current_time;
 
     osd_buttons_block_until_release = false;
+    osd_buttons_release_start_us = 0;
     osd_clear_pressed_buttons();
     return true;
 }

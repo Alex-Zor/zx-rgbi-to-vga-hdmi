@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
@@ -6,31 +11,25 @@
 
 #include "g_config.h"
 #include "vga.h"
+#include "rgb_capture.h"
 #include "video.pio.h"
 #include "v_buf.h"
+#include "video_output.h"
 
 #ifdef OSD_ENABLE
 #include "osd.h"
 #endif
 
-// RGB color patterns for different board variants
-#ifndef VGA_PINS_SWAPPED
+// RGB color patterns for RP2040 Zero
 #define R_HIGH 0b00000011
 #define R_LOW 0b00000010
 #define G_HIGH 0b00001100
 #define G_LOW 0b00001000
 #define B_HIGH 0b00110000
 #define B_LOW 0b00100000
-#else
-#define R_HIGH 0b00110000
-#define R_LOW 0b00100000
-#define G_HIGH 0b00001100
-#define G_LOW 0b00001000
-#define B_HIGH 0b00000011
-#define B_LOW 0b00000010
-#endif
 
 extern settings_t settings;
+extern volatile bool capture_active;
 
 static int dma_ch0;
 static int dma_ch1;
@@ -51,8 +50,183 @@ static uint32_t *v_out_sync_vsync;    // pre-filled V-sync line (VH sync)
 
 // ISR state (file-scope for reset in stop_vga)
 static uint16_t y = 0;
+static uint16_t vga_whole_frame = 525;
+static uint32_t scandoubler_clkdiv_base_q8 = 5120;
+static uint32_t scandoubler_clkdiv_q8 = 5120;
+static int32_t scandoubler_err_acc = 0;
+static int32_t scandoubler_target_lines = 625;
 static uint8_t *scr_buffer = NULL;
+static uint8_t *scr_buffer_prev = NULL;
 static uint16_t palette[256];
+static uint8_t vga_blend_lut[256];
+static uint32_t mono_vga_lut[16];
+
+static inline uint32_t *__attribute__((always_inline)) render_mono_vga_bytes(uint32_t *line_buf32, const uint8_t *scr_line, int byte_count)
+{
+  int x = 0;
+  for (; (x + 4) <= byte_count; x += 4)
+  {
+    uint8_t b0 = *scr_line++;
+    *line_buf32++ = mono_vga_lut[b0 >> 4];
+    *line_buf32++ = mono_vga_lut[b0 & 0x0f];
+    uint8_t b1 = *scr_line++;
+    *line_buf32++ = mono_vga_lut[b1 >> 4];
+    *line_buf32++ = mono_vga_lut[b1 & 0x0f];
+    uint8_t b2 = *scr_line++;
+    *line_buf32++ = mono_vga_lut[b2 >> 4];
+    *line_buf32++ = mono_vga_lut[b2 & 0x0f];
+    uint8_t b3 = *scr_line++;
+    *line_buf32++ = mono_vga_lut[b3 >> 4];
+    *line_buf32++ = mono_vga_lut[b3 & 0x0f];
+  }
+  for (; x < byte_count; x++)
+  {
+    uint8_t b = *scr_line++;
+    *line_buf32++ = mono_vga_lut[b >> 4];
+    *line_buf32++ = mono_vga_lut[b & 0x0f];
+  }
+  return line_buf32;
+}
+
+static inline uint16_t *__attribute__((always_inline)) render_rgbi_vga_span(
+    uint16_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, bool blend)
+{
+  int x = 0;
+
+  if (blend)
+  {
+    for (; (x + 2) <= count; x += 2)
+    {
+      uint8_t b0_c = scr_curr[x];
+      uint8_t b0_p = scr_prev[x];
+      *line_buf++ = ((uint16_t)vga_blend_lut[(b0_c & 0xf0) | (b0_p >> 4)] << 8) | vga_blend_lut[((b0_c & 0x0f) << 4) | (b0_p & 0x0f)];
+
+      uint8_t b1_c = scr_curr[x + 1];
+      uint8_t b1_p = scr_prev[x + 1];
+      *line_buf++ = ((uint16_t)vga_blend_lut[(b1_c & 0xf0) | (b1_p >> 4)] << 8) | vga_blend_lut[((b1_c & 0x0f) << 4) | (b1_p & 0x0f)];
+    }
+
+    for (; x < count; x++)
+    {
+      uint8_t bc = scr_curr[x];
+      uint8_t bp = scr_prev[x];
+      *line_buf++ = ((uint16_t)vga_blend_lut[(bc & 0xf0) | (bp >> 4)] << 8) | vga_blend_lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
+    }
+    return line_buf;
+  }
+
+  for (; (x + 4) <= count; x += 4)
+  {
+    *line_buf++ = palette[scr_curr[x]];
+    *line_buf++ = palette[scr_curr[x + 1]];
+    *line_buf++ = palette[scr_curr[x + 2]];
+    *line_buf++ = palette[scr_curr[x + 3]];
+  }
+
+  for (; x < count; x++)
+    *line_buf++ = palette[scr_curr[x]];
+
+  return line_buf;
+}
+
+static inline uint8_t vga_quantize_avg(uint16_t avg)
+{
+  if (avg <= 41)
+    return 0;
+  if (avg <= 127)
+    return 1;
+  if (avg <= 214)
+    return 2;
+  return 3;
+}
+
+static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(void)
+{
+  uint32_t now_us = time_us_32();
+  uint32_t line0_us = cap_line0_start_us;
+  uint32_t period_us = cap_frame_period_us;
+  uint32_t age_us = now_us - line0_us;
+
+  if (!capture_active || period_us < 15000u || period_us > 25000u || age_us > 45000u)
+  {
+    vga_whole_frame = video_mode.whole_frame;
+    scandoubler_target_lines = video_mode.whole_frame;
+    scandoubler_clkdiv_q8 = scandoubler_clkdiv_base_q8;
+    scandoubler_err_acc = 0;
+    pio_sm_set_clkdiv_int_frac(PIO_VGA, SM_VGA, (uint16_t)(scandoubler_clkdiv_base_q8 >> 8), (uint8_t)(scandoubler_clkdiv_base_q8 & 0xff));
+    return;
+  }
+
+  int32_t diff_from_cur = (int32_t)period_us - (scandoubler_target_lines * 32);
+  if (diff_from_cur > 128 || diff_from_cur < -128)
+  {
+    int32_t next_target = (int32_t)((period_us + 16u) >> 5);
+    if (next_target < 602)
+      next_target = 602;
+    if (next_target > 660)
+      next_target = 660;
+    scandoubler_target_lines = next_target;
+  }
+
+  uint32_t mod_age = age_us;
+  while (mod_age >= period_us)
+    mod_age -= period_us;
+  int32_t phase_us = (mod_age > (period_us >> 1))
+                         ? ((int32_t)mod_age - (int32_t)period_us)
+                         : (int32_t)mod_age;
+  // Target: capture ~7.5 input lines (480 us) ahead of display line 0 so 2048-sample DMA bursts (<= 293 us) never cross VGA reads.
+  int32_t err_us = phase_us - 480;
+
+  if (err_us > 512 || err_us < -512)
+  {
+    int32_t line_corr = err_us / 32;
+    if (line_corr > 8)
+      line_corr = 8;
+    if (line_corr < -8)
+      line_corr = -8;
+    int32_t next_total = scandoubler_target_lines - line_corr;
+    if (next_total < 602)
+      next_total = 602;
+    if (next_total > 664)
+      next_total = 664;
+    vga_whole_frame = (uint16_t)next_total;
+    scandoubler_err_acc = 0;
+    scandoubler_clkdiv_q8 = scandoubler_clkdiv_base_q8;
+  }
+  else
+  {
+    vga_whole_frame = (uint16_t)scandoubler_target_lines;
+
+    int32_t nominal_us = scandoubler_target_lines * 32;
+    int32_t delta_period = (int32_t)period_us - nominal_us;
+    if (delta_period > 512)
+      delta_period = 512;
+    if (delta_period < -512)
+      delta_period = -512;
+    int32_t k_q6 = (int32_t)(scandoubler_clkdiv_base_q8 >> 2);
+    int32_t freq_offset_q8 = (delta_period * k_q6 * 105) >> 19;
+
+    scandoubler_err_acc += err_us;
+    if (scandoubler_err_acc > 2048)
+      scandoubler_err_acc = 2048;
+    if (scandoubler_err_acc < -2048)
+      scandoubler_err_acc = -2048;
+
+    int32_t p_ticks = (err_us * k_q6 * 105) >> 20;
+    int32_t i_ticks = (scandoubler_err_acc * k_q6 * 105) >> 21;
+
+    int32_t clkdiv_q8 = (int32_t)scandoubler_clkdiv_base_q8 + freq_offset_q8 - p_ticks - i_ticks;
+    int32_t min_div = ((int32_t)scandoubler_clkdiv_base_q8 * 31) >> 5;
+    int32_t max_div = ((int32_t)scandoubler_clkdiv_base_q8 * 33) >> 5;
+    if (clkdiv_q8 < min_div)
+      clkdiv_q8 = min_div;
+    if (clkdiv_q8 > max_div)
+      clkdiv_q8 = max_div;
+    scandoubler_clkdiv_q8 = (uint32_t)clkdiv_q8;
+  }
+
+  pio_sm_set_clkdiv_int_frac(PIO_VGA, SM_VGA, (uint16_t)(scandoubler_clkdiv_q8 >> 8), (uint8_t)(scandoubler_clkdiv_q8 & 0xff));
+}
 
 static void __not_in_flash_func(dma_handler_vga)()
 {
@@ -60,10 +234,25 @@ static void __not_in_flash_func(dma_handler_vga)()
 
   y++;
 
-  if (y == video_mode.whole_frame)
+  if (y >= vga_whole_frame)
   {
     y = 0;
-    scr_buffer = get_v_buf_out();
+    if (scandoubler_active)
+      vga_scandoubler_genlock_step();
+    if (!video_output_blank)
+      get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
+  }
+
+  if (video_output_blank)
+  {
+    scr_buffer = NULL;
+    scr_buffer_prev = NULL;
+    if (y >= (video_mode.v_visible_area + video_mode.v_front_porch) &&
+        y < (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse))
+      dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
+    else
+      dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
+    return;
   }
 
   if (y >= video_mode.v_visible_area && y < (video_mode.v_visible_area + video_mode.v_front_porch))
@@ -78,7 +267,7 @@ static void __not_in_flash_func(dma_handler_vga)()
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
     return;
   }
-  else if (y >= (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse) && y < video_mode.whole_frame)
+  else if (y >= (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse) && y < vga_whole_frame)
   {
     // vertical sync back porch
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
@@ -87,7 +276,7 @@ static void __not_in_flash_func(dma_handler_vga)()
 
   if (!(scr_buffer))
   {
-    dma_channel_set_read_addr(dma_ch1, &v_out_dma_buf[0], false);
+    dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
     return;
   }
 
@@ -99,13 +288,25 @@ static void __not_in_flash_func(dma_handler_vga)()
   }
 
   // image area
-  uint8_t line = y % (2 * video_mode.div);
+  uint8_t line;
+  if (video_mode.div == 2)
+    line = (uint8_t)(y & 3);
+  else if (video_mode.div == 4)
+    line = (uint8_t)(y & 7);
+  else
+  {
+    uint32_t q6 = ((uint32_t)y * 10923u) >> 16;
+    line = (uint8_t)(y - q6 * 6u);
+  }
 
   switch (video_mode.div)
   {
   case 2:
 #ifdef SCANLINES_ENABLE_LOW_RES
     if (scanlines_mode)
+#else
+    if (scanlines_mode && scandoubler_active)
+#endif
     {
       if (line > 0)
         line++;
@@ -116,11 +317,6 @@ static void __not_in_flash_func(dma_handler_vga)()
     else if (line > 1)
       line++;
 
-#else
-    if (line > 1)
-      line++;
-
-#endif
     break;
 
   case 3:
@@ -195,8 +391,64 @@ static void __not_in_flash_func(dma_handler_vga)()
     return;
   }
 
-  uint16_t scaled_y = (y - v_margin) / video_mode.div; // represents the line in the original captured image
-  uint8_t *scr_line = &scr_buffer[scaled_y * (V_BUF_W / 2)];
+  uint16_t dy = (uint16_t)(y - v_margin);
+  uint16_t scaled_y = (video_mode.div == 2) ? (dy >> 1) : ((video_mode.div == 4) ? (dy >> 2) : (uint16_t)(((uint32_t)dy * 43691u) >> 17)); // represents the line in the original captured image
+
+  if (active_capture_mode == CAP_MODE_MONO)
+  {
+    uint8_t *scr_line = &scr_buffer[scaled_y * MONO_BUF_STRIDE];
+    uint32_t *line_buf32 = (uint32_t *)v_out_dma_buf[active_buf_idx];
+    int vis_bytes = h_visible_area / 4;
+
+    for (int x = h_margin / 2; x--;)
+      *line_buf32++ = mono_vga_lut[0];
+
+#ifdef OSD_ENABLE
+    bool osd_active = osd_state.visible && (scaled_y >= osd_mode.start_y && scaled_y < osd_mode.end_y);
+
+    if (osd_active)
+    {
+      uint8_t *osd_line = &osd_buffer[(scaled_y - osd_mode.start_y) * (osd_mode.width / 2)];
+      int pre_bytes = osd_mode.start_x / 4;
+      int osd_bytes = (osd_mode.end_x - osd_mode.start_x) / 4;
+      int post_bytes = vis_bytes - pre_bytes - osd_bytes;
+
+      if (!osd_mode.full_width)
+        line_buf32 = render_mono_vga_bytes(line_buf32, scr_line, pre_bytes);
+      else
+        for (int x = pre_bytes * 2; x--;)
+          *line_buf32++ = mono_vga_lut[0];
+
+      scr_line += pre_bytes + osd_bytes;
+
+      uint16_t *line_buf16 = (uint16_t *)line_buf32;
+      for (int x = osd_mode.start_x; x < osd_mode.end_x; x++)
+        *line_buf16++ = palette[*osd_line++];
+      line_buf32 = (uint32_t *)line_buf16;
+
+      if (!osd_mode.full_width)
+        line_buf32 = render_mono_vga_bytes(line_buf32, scr_line, post_bytes);
+      else
+        for (int x = post_bytes * 2; x--;)
+          *line_buf32++ = mono_vga_lut[0];
+    }
+    else
+#endif
+    {
+      line_buf32 = render_mono_vga_bytes(line_buf32, scr_line, vis_bytes);
+    }
+
+    for (int x = h_margin / 2; x--;)
+      *line_buf32++ = mono_vga_lut[0];
+
+    dma_channel_set_read_addr(dma_ch1, &v_out_dma_buf[active_buf_idx], false);
+    return;
+  }
+
+  uint32_t line_off = (uint32_t)scaled_y * rgbi_buf_stride;
+  const uint8_t *scr_line = &scr_buffer[line_off];
+  const uint8_t *scr_prev = &scr_buffer_prev[line_off];
+  bool do_blend = frame_blend_active && (scr_buffer_prev != scr_buffer);
   uint16_t *line_buf = (uint16_t *)v_out_dma_buf[active_buf_idx];
 
   // left margin
@@ -210,84 +462,30 @@ static void __not_in_flash_func(dma_handler_vga)()
   if (osd_active)
   { // calculate OSD buffer line offset using scaled coordinates (2 pixels per byte)
     uint8_t *osd_line = &osd_buffer[(scaled_y - osd_mode.start_y) * (osd_mode.width / 2)];
-
-    int x = 0;
-
-    if (!osd_mode.full_width)
-    {
-      for (; (x + 4) <= osd_mode.start_x; x += 4)
-      { // ultra-fast direct byte processing for pre-OSD area with loop unrolling
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-      }
-
-      for (; x < osd_mode.start_x; x++)
-        *line_buf++ = palette[*scr_line++];
-    }
-    else
-      for (; x < osd_mode.start_x; x++)
-      {
-        scr_line++;
-        *line_buf++ = palette[0];
-      }
-
-    for (; (x + 4) <= osd_mode.end_x; x += 4)
-    { // ultra-simplified OSD compositing with optimized unrolling
-      scr_line += 4;
-
-      *line_buf++ = palette[*osd_line++];
-      *line_buf++ = palette[*osd_line++];
-      *line_buf++ = palette[*osd_line++];
-      *line_buf++ = palette[*osd_line++];
-    }
-
-    for (; x < osd_mode.end_x; x++)
-    { // handle remaining bytes (0-3 bytes)
-      scr_line++;
-      *line_buf++ = palette[*osd_line++];
-    }
+    int pre_cnt = osd_mode.start_x;
+    int osd_cnt = osd_mode.end_x - osd_mode.start_x;
+    int post_cnt = h_visible_area - osd_mode.end_x;
 
     if (!osd_mode.full_width)
-    {
-      for (; (x + 4) <= h_visible_area; x += 4)
-      {
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-        *line_buf++ = palette[*scr_line++];
-      }
-
-      for (; x < h_visible_area; x++)
-        *line_buf++ = palette[*scr_line++];
-    }
+      line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend);
     else
-      for (; x < h_visible_area; x++)
-      {
-        scr_line++;
-
+      for (int x = pre_cnt; x--;)
         *line_buf++ = palette[0];
-      }
+
+    for (int x = 0; x < osd_cnt; x++)
+      *line_buf++ = palette[*osd_line++];
+
+    if (!osd_mode.full_width)
+      line_buf = render_rgbi_vga_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend);
+    else
+      for (int x = post_cnt; x--;)
+        *line_buf++ = palette[0];
   }
   else
-  { // ultra-fast direct byte processing for non-OSD area with loop unrolling
 #endif
-    int x = 0;
-
-    for (; (x + 4) <= h_visible_area; x += 4)
-    {
-      *line_buf++ = palette[*scr_line++];
-      *line_buf++ = palette[*scr_line++];
-      *line_buf++ = palette[*scr_line++];
-      *line_buf++ = palette[*scr_line++];
-    }
-
-    for (; x < h_visible_area; x++)
-      *line_buf++ = palette[*scr_line++];
-#ifdef OSD_ENABLE
+  {
+    line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend);
   }
-#endif
 
   // right margin
   for (int x = h_margin; x--;)
@@ -303,18 +501,39 @@ void set_vga_scanlines_mode(bool sl_mode)
 
 void start_vga()
 {
-  int whole_line = video_mode.whole_line / video_mode.div;
-  int h_sync_pulse_front = (video_mode.h_visible_area + video_mode.h_front_porch) / video_mode.div;
-  int h_sync_pulse = video_mode.h_sync_pulse / video_mode.div;
+  uint8_t h_div = (active_capture_mode == CAP_MODE_MONO) ? ((video_mode.h_visible_area >= 1024) ? 2 : 1) : video_mode.div;
+  uint16_t vga_whole_line = (active_capture_mode == CAP_MODE_MONO && h_div == 2 && (video_mode.whole_line & 7)) ? 1688 : video_mode.whole_line;
+  uint16_t vga_h_vis = (active_capture_mode == CAP_MODE_MONO && h_div == 2) ? ((video_mode.h_visible_area + 7) & ~7) : video_mode.h_visible_area;
+  int whole_line = vga_whole_line / h_div;
+  int h_sync_pulse_front = (vga_h_vis + video_mode.h_front_porch) / h_div;
+  int h_sync_pulse = ((active_capture_mode == CAP_MODE_MONO && h_div == 2) ? ((video_mode.h_sync_pulse + 1) & ~1) : video_mode.h_sync_pulse) / h_div;
 
   set_sys_clock_khz(video_mode.sys_freq, true);
   sleep_ms(10);
+
+  vga_whole_frame = video_mode.whole_frame;
+  scandoubler_target_lines = video_mode.whole_frame;
+  scandoubler_err_acc = 0;
+  scandoubler_clkdiv_base_q8 = (uint32_t)(((uint64_t)clock_get_hz(clk_sys) * h_div * 256ULL + (uint64_t)(video_mode.pixel_freq / 2.0f)) / (uint64_t)video_mode.pixel_freq);
+  scandoubler_clkdiv_q8 = scandoubler_clkdiv_base_q8;
 
   // sync pulse patterns (positive polarity)
   static const uint8_t NO_SYNC = 0b00000000;
   static const uint8_t H_SYNC = 0b01000000;
   static const uint8_t V_SYNC = 0b10000000;
   static const uint8_t VH_SYNC = 0b11000000;
+
+  // mono 4-pixel lookup table (MSB = earliest pixel)
+  uint8_t mono_black = (uint8_t)(NO_SYNC ^ video_mode.sync_polarity);
+  uint8_t mono_white = (uint8_t)((R_HIGH | G_HIGH | B_HIGH) ^ video_mode.sync_polarity);
+  for (int n = 0; n < 16; n++)
+  {
+    uint32_t p0 = (n & 8) ? mono_white : mono_black;
+    uint32_t p1 = (n & 4) ? mono_white : mono_black;
+    uint32_t p2 = (n & 2) ? mono_white : mono_black;
+    uint32_t p3 = (n & 1) ? mono_white : mono_black;
+    mono_vga_lut[n] = p0 | (p1 << 8) | (p2 << 16) | (p3 << 24);
+  }
 
   // palette initialization
   for (int i = 0; i < 16; i++)
@@ -332,6 +551,28 @@ void start_vga()
       uint8_t Bj = ((j >> 0) & 1) ? (Yj ? B_HIGH : B_LOW) : 0;
 
       palette[(i * 16) + j] = ((uint16_t)(Ri | Gi | Bi | (NO_SYNC ^ video_mode.sync_polarity)) << 8) | (Rj | Gj | Bj | (NO_SYNC ^ video_mode.sync_polarity));
+    }
+  }
+
+  // VGA 2-frame blend LUT (quantized to 2-bit-per-channel resistor DAC levels: 0, 82, 173, 255)
+  for (int c1 = 0; c1 < 16; c1++)
+  {
+    uint8_t Y1 = (c1 >> 3) & 1;
+    uint16_t R1 = ((c1 >> 2) & 1) ? (Y1 ? 255 : 173) : 0;
+    uint16_t G1 = ((c1 >> 1) & 1) ? (Y1 ? 255 : 173) : 0;
+    uint16_t B1 = ((c1 >> 0) & 1) ? (Y1 ? 255 : 173) : 0;
+
+    for (int c2 = 0; c2 < 16; c2++)
+    {
+      uint8_t Y2 = (c2 >> 3) & 1;
+      uint16_t R2 = ((c2 >> 2) & 1) ? (Y2 ? 255 : 173) : 0;
+      uint16_t G2 = ((c2 >> 1) & 1) ? (Y2 ? 255 : 173) : 0;
+      uint16_t B2 = ((c2 >> 0) & 1) ? (Y2 ? 255 : 173) : 0;
+
+      uint8_t rl = vga_quantize_avg((R1 + R2) >> 1);
+      uint8_t gl = vga_quantize_avg((G1 + G2) >> 1);
+      uint8_t bl = vga_quantize_avg((B1 + B2) >> 1);
+      vga_blend_lut[(c1 << 4) | c2] = (uint8_t)((rl << 0) | (gl << 2) | (bl << 4) | (0 ^ video_mode.sync_polarity));
     }
   }
 
@@ -384,7 +625,7 @@ void start_vga()
   sm_config_set_out_shift(&c, true, true, 32);
   sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
 
-  sm_config_set_clkdiv(&c, ((float)clock_get_hz(clk_sys) * video_mode.div) / video_mode.pixel_freq);
+  sm_config_set_clkdiv(&c, ((float)clock_get_hz(clk_sys) * h_div) / video_mode.pixel_freq);
 
   pio_sm_init(PIO_VGA, SM_VGA, offset, &c);
   pio_sm_set_enabled(PIO_VGA, SM_VGA, true);
@@ -448,7 +689,9 @@ void stop_vga()
 
   // reset ISR state for clean restart
   y = 0;
+  vga_whole_frame = 525;
   scr_buffer = NULL;
+  scr_buffer_prev = NULL;
 
   // stop PIO
   pio_sm_set_enabled(PIO_VGA, SM_VGA, false);

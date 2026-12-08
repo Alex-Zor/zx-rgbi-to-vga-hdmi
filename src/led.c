@@ -2,15 +2,13 @@
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
 #include "led.h"
+#include "ws2812.pio.h"
 
 static uint8_t led_r, led_g, led_b;
 
-#ifdef WS2812_LED_ENABLE
-#include "ws2812.pio.h"
-
 #define WS2812_PIN 16
-// clkdiv = sys_clk / (800kHz * 10 cycles/bit).  270MHz → 33.75, 252MHz → 31.5, 125MHz → 15.6
-// Fixed 34.0 works for all modes: bit rate 794–368 kHz (WS2812 tolerates 400–1000 kHz).
+// clkdiv = sys_clk / (800kHz * 10 cycles/bit). 270MHz -> 33.75, 252MHz -> 31.5, 125MHz -> 15.6
+// Fixed 34.0 works for all modes: bit rate 794-368 kHz (WS2812 tolerates 400-1000 kHz).
 #define WS2812_PIO_CLKDIV 34.0f
 
 void led_init()
@@ -64,59 +62,3 @@ void led_put(uint8_t color, uint8_t brightness)
     uint32_t rgb = ((uint32_t)led_r << 16) | ((uint32_t)led_g << 8) | (uint32_t)led_b;
     pio_sm_put_blocking(PIO_WS2812, SM_WS2812, rgb << 8);
 }
-
-#elif defined(HW_CONFIG_ENABLE) // No free GPIO pins for LED
-void led_init()
-{
-}
-
-void led_put(uint8_t color, uint8_t brightness)
-{
-}
-
-#else // If WS2812 is not enabled and HW_CONFIG is not enabled, use PWM for LED
-#include "hardware/pwm.h"
-
-#define LED_PIN 25
-
-void led_init()
-{
-    gpio_set_function(LED_PIN, GPIO_FUNC_PWM);
-    uint slice = pwm_gpio_to_slice_num(LED_PIN);
-
-    pwm_config cfg = pwm_get_default_config();
-    pwm_config_set_wrap(&cfg, 254);
-    pwm_init(slice, &cfg, true);
-    pwm_set_gpio_level(LED_PIN, 0);
-
-    led_r = led_g = led_b = 0;
-}
-
-void led_put(uint8_t color, uint8_t brightness)
-{
-    switch (color)
-    {
-    case LED_R:
-        led_r = brightness;
-        break;
-
-    case LED_G:
-        led_g = brightness;
-        break;
-
-    case LED_B:
-        led_b = brightness;
-        break;
-    }
-
-    uint8_t val = led_r;
-    if (led_g > val)
-        val = led_g;
-
-    if (led_b > val)
-        val = led_b;
-
-    pwm_set_gpio_level(LED_PIN, val);
-}
-
-#endif

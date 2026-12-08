@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
@@ -8,6 +13,7 @@
 #include "dvi.h"
 #include "video.pio.h"
 #include "v_buf.h"
+#include "video_output.h"
 
 #ifdef OSD_ENABLE
 #include "osd.h"
@@ -24,6 +30,9 @@ static uint offset_conv;
 
 extern video_mode_t video_mode;
 extern int16_t h_visible_area;
+extern int16_t h_margin;
+extern int16_t v_visible_area;
+extern int16_t v_margin;
 
 static uint32_t *v_out_dma_buf[2];
 static uint32_t *v_out_dma_buf_alloc; // single contiguous allocation for both ping-pong buffers
@@ -33,18 +42,100 @@ static uint32_t *v_out_sync_vsync;    // pre-filled V-sync line (V_SYNC + VH_SYN
 // ISR state (file-scope for reset in stop_dvi)
 static uint16_t y = 0;
 static uint8_t *scr_buffer = NULL;
+static uint8_t *scr_buffer_prev = NULL;
 static uint32_t active_buf_idx = 0;
 
 static uint32_t pixels[256];
-// 4KB-aligned palette: 20 entries × 16 bytes (4 × uint32_t each)
+static uint8_t blend_map[256];
+static uint32_t mono_dvi_lut[16];
+// 4KB-aligned palette: 144 entries × 16 bytes (4 × uint32_t each)
 // Each entry: {normal_lo, normal_hi, inverted_lo, inverted_hi}
-// Entries 0-15: colors, 16-19: sync patterns
-static uint32_t palette[20 * 4] __attribute__((aligned(4096)));
+// Entries 0-15: RGBI colors, 16-19: sync patterns, 20-23: mono pairs, 24-143: blended RGBI pairs
+static uint32_t palette[144 * 4] __attribute__((aligned(4096)));
 // sync pulse pattern indexes (after 16 color entries)
 static const uint8_t NO_SYNC = 16;
 static const uint8_t H_SYNC = 17;
 static const uint8_t V_SYNC = 18;
 static const uint8_t VH_SYNC = 19;
+static const uint8_t MONO_BASE = 20;
+
+static inline uint32_t *__attribute__((always_inline)) render_mono_dvi_bytes(uint32_t *line_buf, const uint8_t *scr_line, int byte_count)
+{
+  int x = 0;
+  for (; (x + 4) <= byte_count; x += 4)
+  {
+    uint8_t b0 = *scr_line++;
+    *line_buf++ = mono_dvi_lut[b0 >> 4];
+    *line_buf++ = mono_dvi_lut[b0 & 0x0f];
+    uint8_t b1 = *scr_line++;
+    *line_buf++ = mono_dvi_lut[b1 >> 4];
+    *line_buf++ = mono_dvi_lut[b1 & 0x0f];
+    uint8_t b2 = *scr_line++;
+    *line_buf++ = mono_dvi_lut[b2 >> 4];
+    *line_buf++ = mono_dvi_lut[b2 & 0x0f];
+    uint8_t b3 = *scr_line++;
+    *line_buf++ = mono_dvi_lut[b3 >> 4];
+    *line_buf++ = mono_dvi_lut[b3 & 0x0f];
+  }
+  for (; x < byte_count; x++)
+  {
+    uint8_t b = *scr_line++;
+    *line_buf++ = mono_dvi_lut[b >> 4];
+    *line_buf++ = mono_dvi_lut[b & 0x0f];
+  }
+  return line_buf;
+}
+
+static uint32_t *__attribute__((noinline)) __not_in_flash_func(render_rgbi_dvi_blend)(
+    uint32_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count)
+{
+  const uint8_t *map = blend_map;
+  for (int i = 0; i < count; i++)
+  {
+    uint32_t bc = scr_curr[i];
+    uint32_t bp = scr_prev[i];
+    uint32_t hi = (bc & 0xf0u) | (bp >> 4);
+    uint32_t lo = ((bc << 4) | (bp & 0x0fu)) & 0xffu;
+    line_buf[i] = ((uint32_t)map[hi] << 8) | map[lo];
+  }
+  return line_buf + count;
+}
+
+static inline uint32_t *__attribute__((always_inline)) render_rgbi_dvi_span(
+    uint32_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, bool blend)
+{
+  if (blend)
+    return render_rgbi_dvi_blend(line_buf, scr_curr, scr_prev, count);
+
+  int x = 0;
+  for (; (x + 4) <= count; x += 4)
+  {
+    *line_buf++ = pixels[scr_curr[x]];
+    *line_buf++ = pixels[scr_curr[x + 1]];
+    *line_buf++ = pixels[scr_curr[x + 2]];
+    *line_buf++ = pixels[scr_curr[x + 3]];
+  }
+
+  for (; x < count; x++)
+    *line_buf++ = pixels[scr_curr[x]];
+
+  return line_buf;
+}
+
+static inline uint8_t snap_tmds_zero_level(uint16_t avg)
+{
+  if (avg <= 50)
+    return 16;
+  if (avg <= 110)
+    return 91;
+  if (avg <= 152)
+    return 136;
+  if (avg <= 186)
+    return 170;
+  if (avg <= 220)
+    return 201;
+  return 239;
+}
 
 static uint64_t get_ser_diff_data(uint16_t dataR, uint16_t dataG, uint16_t dataB)
 {
@@ -61,19 +152,11 @@ static uint64_t get_ser_diff_data(uint16_t dataR, uint16_t dataG, uint16_t dataB
     uint8_t bG = (dataG >> bit) & 1;
     uint8_t bB = (dataB >> bit) & 1;
 
-#ifndef DVI_PINS_REVERSED
     bR = 2 - bR;
     bG = 2 - bG;
     bB = 2 - bB;
 
     out64 |= (bB << 4) | (bG << 2) | (bR << 0);
-#else
-    bR = bR + 1;
-    bG = bG + 1;
-    bB = bB + 1;
-
-    out64 |= (bR << 4) | (bG << 2) | (bB << 0);
-#endif
   }
 
   return out64;
@@ -126,21 +209,103 @@ static void __not_in_flash_func(dma_handler_dvi)()
   if (y == video_mode.whole_frame)
   {
     y = 0;
-    scr_buffer = get_v_buf_out();
     active_buf_idx = 0;
   }
 
+  if (video_output_blank)
+  {
+    scr_buffer = NULL;
+    scr_buffer_prev = NULL;
+    if (y >= (video_mode.v_visible_area + video_mode.v_front_porch) &&
+        y < (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse))
+      dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
+    else
+      dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
+    return;
+  }
+
+  if (y == (video_mode.whole_frame - 1))
+  {
+    get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
+    dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
+    return;
+  }
+
   if (y < video_mode.v_visible_area)
-  { // visible area — render first, then set DMA to freshly rendered buffer
+  { // visible area — check vertical margins first (needed for 192-line mono mode)
+    if (y < v_margin || y >= (v_visible_area + v_margin) || scr_buffer == NULL)
+    {
+      dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
+      return;
+    }
+
     if (!(y & 1))
     {
       active_buf_idx++;
 
       if (scr_buffer != NULL)
       {
-        uint16_t scaled_y = y / video_mode.div;
-        uint8_t *scr_line = &scr_buffer[scaled_y * (V_BUF_W / 2)];
+        uint16_t dy = (uint16_t)(y - v_margin);
+        uint16_t scaled_y = (video_mode.div == 2) ? (dy >> 1) : ((video_mode.div == 4) ? (dy >> 2) : (uint16_t)(((uint32_t)dy * 43691u) >> 17));
         uint32_t *line_buf = v_out_dma_buf[active_buf_idx & 1];
+
+        if (active_capture_mode == CAP_MODE_MONO)
+        {
+          uint8_t *scr_line = &scr_buffer[scaled_y * MONO_BUF_STRIDE];
+          int vis_bytes = h_visible_area / 4;
+
+          for (int x = h_margin / 2; x--;)
+            *line_buf++ = mono_dvi_lut[0];
+
+#ifdef OSD_ENABLE
+          bool osd_active = osd_state.visible && (scaled_y >= osd_mode.start_y && scaled_y < osd_mode.end_y);
+
+          if (osd_active)
+          {
+            uint8_t *osd_line = &osd_buffer[(scaled_y - osd_mode.start_y) * (osd_mode.width / 2)];
+            // Each pixels[*osd_line++] outputs 4 DVI pixels (2x OSD width).
+            // So osd_mode.width / 2 (120) words cover osd_mode.width * 2 (480) pixels = 60 mono bytes.
+            int mono_osd_bytes = osd_mode.width / 4;
+            int pre_bytes = (vis_bytes - mono_osd_bytes) / 2;
+            int post_bytes = vis_bytes - mono_osd_bytes - pre_bytes;
+
+            if (!osd_mode.full_width)
+              line_buf = render_mono_dvi_bytes(line_buf, scr_line, pre_bytes);
+            else
+              for (int x = pre_bytes * 2; x--;)
+                *line_buf++ = mono_dvi_lut[0];
+
+            scr_line += pre_bytes + mono_osd_bytes;
+
+            for (int x = 0; x < osd_mode.width / 2; x++)
+              *line_buf++ = pixels[*osd_line++];
+
+            if (!osd_mode.full_width)
+              line_buf = render_mono_dvi_bytes(line_buf, scr_line, post_bytes);
+            else
+              for (int x = post_bytes * 2; x--;)
+                *line_buf++ = mono_dvi_lut[0];
+          }
+          else
+#endif
+          {
+            line_buf = render_mono_dvi_bytes(line_buf, scr_line, vis_bytes);
+          }
+
+          for (int x = h_margin / 2; x--;)
+            *line_buf++ = mono_dvi_lut[0];
+
+          dma_channel_set_read_addr(dma_ch1, &v_out_dma_buf[active_buf_idx & 1], false);
+          return;
+        }
+
+        uint32_t line_off = (uint32_t)scaled_y * rgbi_buf_stride;
+        const uint8_t *scr_line = &scr_buffer[line_off];
+        const uint8_t *scr_prev = &scr_buffer_prev[line_off];
+        bool do_blend = frame_blend_active && (scr_buffer_prev != scr_buffer);
+
+        for (int x = h_margin; x--;)
+          *line_buf++ = pixels[0];
 
 #ifdef OSD_ENABLE
         // check if OSD is visible and overlaps with current scaled scanline
@@ -149,81 +314,33 @@ static void __not_in_flash_func(dma_handler_dvi)()
         if (osd_active)
         { // calculate OSD buffer line offset using scaled coordinates (2 pixels per byte)
           uint8_t *osd_line = &osd_buffer[(scaled_y - osd_mode.start_y) * (osd_mode.width / 2)];
-
-          int x = 0;
-
-          if (!osd_mode.full_width)
-          {
-            for (; (x + 4) <= osd_mode.start_x; x += 4)
-            {
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-            }
-
-            for (; x < osd_mode.start_x; x++)
-              *line_buf++ = pixels[*scr_line++];
-          }
-          else
-            for (; x < osd_mode.start_x; x++)
-            {
-              scr_line++;
-              *line_buf++ = pixels[0]; // black pixels
-            }
-
-          for (; (x + 4) <= osd_mode.end_x; x += 4)
-          {
-            scr_line += 4;
-
-            *line_buf++ = pixels[*osd_line++];
-            *line_buf++ = pixels[*osd_line++];
-            *line_buf++ = pixels[*osd_line++];
-            *line_buf++ = pixels[*osd_line++];
-          }
-
-          for (; x < osd_mode.end_x; x++)
-          {
-            scr_line++;
-            *line_buf++ = pixels[*osd_line++];
-          }
+          int pre_cnt = osd_mode.start_x;
+          int osd_cnt = osd_mode.end_x - osd_mode.start_x;
+          int post_cnt = h_visible_area - osd_mode.end_x;
 
           if (!osd_mode.full_width)
-          {
-            for (; (x + 4) <= h_visible_area; x += 4)
-            {
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-              *line_buf++ = pixels[*scr_line++];
-            }
-
-            for (; x < h_visible_area; x++)
-              *line_buf++ = pixels[*scr_line++];
-          }
+            line_buf = render_rgbi_dvi_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend);
           else
-            for (; x < h_visible_area; x++)
-            {
-              scr_line++;
-              *line_buf++ = pixels[0]; // black pixels
-            }
+            for (int x = pre_cnt; x--;)
+              *line_buf++ = pixels[0];
+
+          for (int x = 0; x < osd_cnt; x++)
+            *line_buf++ = pixels[*osd_line++];
+
+          if (!osd_mode.full_width)
+            line_buf = render_rgbi_dvi_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend);
+          else
+            for (int x = post_cnt; x--;)
+              *line_buf++ = pixels[0];
         }
         else
 #endif
         {
-          int x = 0;
-
-          for (; (x + 4) <= h_visible_area; x += 4)
-          {
-            *line_buf++ = pixels[*scr_line++];
-            *line_buf++ = pixels[*scr_line++];
-            *line_buf++ = pixels[*scr_line++];
-            *line_buf++ = pixels[*scr_line++];
-          }
-
-          for (; x < h_visible_area; x++)
-            *line_buf++ = pixels[*scr_line++];
+          line_buf = render_rgbi_dvi_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend);
         }
+
+        for (int x = h_margin; x--;)
+          *line_buf++ = pixels[0];
       }
     }
 
@@ -282,18 +399,76 @@ void start_dvi()
   palette[VH_SYNC * 4 + 3] = (uint32_t)(sync_val >> 32);
 
   // color palette: 16 entries × 16 bytes {norm_lo, norm_hi, inv_lo, inv_hi}
+  // 16, 170, 239 all have exact zero TMDS disparity (5 ones, 5 zeros) and <=5-bit runs
   for (int c = 0; c < 16; c++)
   {
     uint8_t Y = (c >> 3) & 1;
-    uint8_t R = ((c >> 2) & 1) ? (Y ? 255 : 170) : 0;
-    uint8_t G = ((c >> 1) & 1) ? (Y ? 255 : 170) : 0;
-    uint8_t B = ((c >> 0) & 1) ? (Y ? 255 : 170) : 0;
+    uint8_t R = ((c >> 2) & 1) ? (Y ? 239 : 170) : 16;
+    uint8_t G = ((c >> 1) & 1) ? (Y ? 239 : 170) : 16;
+    uint8_t B = ((c >> 0) & 1) ? (Y ? 239 : 170) : 16;
     uint64_t normal = get_ser_diff_data(tmds_encoder(R), tmds_encoder(G), tmds_encoder(B));
     uint64_t inverted = normal ^ 0x0003ffffffffffffl;
     palette[c * 4 + 0] = (uint32_t)(normal);
     palette[c * 4 + 1] = (uint32_t)(normal >> 32);
     palette[c * 4 + 2] = (uint32_t)(inverted);
     palette[c * 4 + 3] = (uint32_t)(inverted >> 32);
+  }
+
+  // mono 1:1 pixel-pair palette (entries 20..23): 16 and 239 both have exact zero TMDS disparity
+  uint64_t mono_b_norm = get_ser_diff_data(tmds_encoder(16), tmds_encoder(16), tmds_encoder(16));
+  uint64_t mono_b_inv = mono_b_norm ^ 0x0003ffffffffffffl;
+  uint64_t mono_w_norm = get_ser_diff_data(tmds_encoder(239), tmds_encoder(239), tmds_encoder(239));
+  uint64_t mono_w_inv = mono_w_norm ^ 0x0003ffffffffffffl;
+
+  for (int p = 0; p < 4; p++)
+  {
+    uint64_t first = (p & 2) ? mono_w_norm : mono_b_norm;
+    uint64_t second = (p & 1) ? mono_w_inv : mono_b_inv;
+    palette[(MONO_BASE + p) * 4 + 0] = (uint32_t)(first);
+    palette[(MONO_BASE + p) * 4 + 1] = (uint32_t)(first >> 32);
+    palette[(MONO_BASE + p) * 4 + 2] = (uint32_t)(second);
+    palette[(MONO_BASE + p) * 4 + 3] = (uint32_t)(second >> 32);
+  }
+
+  for (int n = 0; n < 16; n++)
+  {
+    uint8_t pair0 = ((n >> 3) & 1) * 2 + ((n >> 2) & 1);
+    uint8_t pair1 = ((n >> 1) & 1) * 2 + ((n >> 0) & 1);
+    mono_dvi_lut[n] = (uint32_t)(((MONO_BASE + pair1) << 8) | (MONO_BASE + pair0));
+  }
+
+  // RGBI 2-frame blend palette (entries 24..143) and symmetric 256-entry blend lookup map
+  uint8_t next_blend_idx = 24;
+  for (int c1 = 0; c1 < 16; c1++)
+  {
+    blend_map[(c1 << 4) | c1] = (uint8_t)c1;
+    uint8_t Y1 = (c1 >> 3) & 1;
+    uint8_t R1 = ((c1 >> 2) & 1) ? (Y1 ? 239 : 170) : 16;
+    uint8_t G1 = ((c1 >> 1) & 1) ? (Y1 ? 239 : 170) : 16;
+    uint8_t B1 = ((c1 >> 0) & 1) ? (Y1 ? 239 : 170) : 16;
+
+    for (int c2 = c1 + 1; c2 < 16; c2++)
+    {
+      uint8_t Y2 = (c2 >> 3) & 1;
+      uint8_t R2 = ((c2 >> 2) & 1) ? (Y2 ? 239 : 170) : 16;
+      uint8_t G2 = ((c2 >> 1) & 1) ? (Y2 ? 239 : 170) : 16;
+      uint8_t B2 = ((c2 >> 0) & 1) ? (Y2 ? 239 : 170) : 16;
+
+      uint8_t R = snap_tmds_zero_level((uint16_t)(R1 + R2) >> 1);
+      uint8_t G = snap_tmds_zero_level((uint16_t)(G1 + G2) >> 1);
+      uint8_t B = snap_tmds_zero_level((uint16_t)(B1 + B2) >> 1);
+
+      uint64_t normal = get_ser_diff_data(tmds_encoder(R), tmds_encoder(G), tmds_encoder(B));
+      uint64_t inverted = normal ^ 0x0003ffffffffffffl;
+      palette[next_blend_idx * 4 + 0] = (uint32_t)(normal);
+      palette[next_blend_idx * 4 + 1] = (uint32_t)(normal >> 32);
+      palette[next_blend_idx * 4 + 2] = (uint32_t)(inverted);
+      palette[next_blend_idx * 4 + 3] = (uint32_t)(inverted >> 32);
+
+      blend_map[(c1 << 4) | c2] = next_blend_idx;
+      blend_map[(c2 << 4) | c1] = next_blend_idx;
+      next_blend_idx++;
+    }
   }
 
   // set DVI data pins
@@ -392,6 +567,7 @@ void start_dvi()
   channel_config_set_transfer_data_size(&c0, DMA_SIZE_32);
   channel_config_set_read_increment(&c0, true);
   channel_config_set_write_increment(&c0, false);
+  channel_config_set_high_priority(&c0, true);
   channel_config_set_dreq(&c0, DREQ_PIO_DVI + SM_DVI_CONV); // conv SM TX
   channel_config_set_chain_to(&c0, dma_ch1);
 
@@ -410,6 +586,7 @@ void start_dvi()
   channel_config_set_transfer_data_size(&c1, DMA_SIZE_32);
   channel_config_set_read_increment(&c1, false);
   channel_config_set_write_increment(&c1, false);
+  channel_config_set_high_priority(&c1, true);
   channel_config_set_chain_to(&c1, dma_ch0);
 
   dma_channel_configure(
@@ -427,6 +604,7 @@ void start_dvi()
   channel_config_set_transfer_data_size(&c2, DMA_SIZE_32);
   channel_config_set_read_increment(&c2, true);
   channel_config_set_write_increment(&c2, false);
+  channel_config_set_high_priority(&c2, true);
   channel_config_set_dreq(&c2, DREQ_PIO_DVI + SM_DVI); // output SM TX
   channel_config_set_chain_to(&c2, dma_ch3);
 
@@ -444,6 +622,7 @@ void start_dvi()
   channel_config_set_transfer_data_size(&c3, DMA_SIZE_32);
   channel_config_set_read_increment(&c3, false);
   channel_config_set_write_increment(&c3, false);
+  channel_config_set_high_priority(&c3, true);
   channel_config_set_dreq(&c3, DREQ_PIO0_RX0 + SM_DVI_CONV); // conv SM RX
   channel_config_set_chain_to(&c3, dma_ch2);
 
@@ -476,6 +655,7 @@ void stop_dvi()
   // reset ISR state for clean restart
   y = 0;
   scr_buffer = NULL;
+  scr_buffer_prev = NULL;
   active_buf_idx = 0;
 
   // stop output PIO (SM0)

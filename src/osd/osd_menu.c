@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "hardware/timer.h"
 
 #include "g_config.h"
@@ -7,18 +12,6 @@
 #include "rgb_capture.h"
 #include "settings.h"
 #include "video_output.h"
-
-#ifdef OSD_FF_ENABLE
-#include "ff_osd.h"
-#endif
-
-#ifdef KBD_ENABLE
-#include "osd_kbd.h"
-#endif
-
-#ifdef HW_CONFIG_ENABLE
-#include "hw_config.h"
-#endif
 
 // Pin inversion mask bit positions for menu items
 static const uint8_t mask_bit_positions[] = {
@@ -31,30 +24,14 @@ static const uint8_t mask_bit_positions[] = {
     CAP_B,
 };
 
-// Main menu item indices (FF OSD and HARDWARE entries are conditionally included)
+// Main menu item indices
 #define MAIN_ITEM_OUTPUT 0
 #define MAIN_ITEM_CAPTURE 1
 #define MAIN_ITEM_IMAGE_ADJ 2
-
-// Compute subsequent indices based on which optional items are enabled
-#ifdef OSD_FF_ENABLE
-#define MAIN_ITEM_FF_OSD 3
-#define _NEXT_AFTER_FF 4
-#else
-#define _NEXT_AFTER_FF 3
-#endif
-
-#ifdef HW_CONFIG_ENABLE
-#define MAIN_ITEM_HARDWARE _NEXT_AFTER_FF
-#define _NEXT_AFTER_HW (_NEXT_AFTER_FF + 1)
-#else
-#define _NEXT_AFTER_HW _NEXT_AFTER_FF
-#endif
-
-#define MAIN_ITEM_ABOUT _NEXT_AFTER_HW
-#define MAIN_ITEM_SAVE (_NEXT_AFTER_HW + 1)
-#define MAIN_ITEM_EXIT (_NEXT_AFTER_HW + 2)
-#define MAIN_ITEM_COUNT (_NEXT_AFTER_HW + 3)
+#define MAIN_ITEM_ABOUT 3
+#define MAIN_ITEM_SAVE 4
+#define MAIN_ITEM_EXIT 5
+#define MAIN_ITEM_COUNT 6
 
 extern settings_t settings;
 extern video_out_type_t active_video_output;
@@ -72,10 +49,6 @@ static void osd_menu_hide(void)
     osd_hide();
     osd_state.menu_active = false;
     osd_block_buttons_until_release();
-#ifdef OSD_FF_ENABLE
-    if (settings.ff_osd_config.enabled && settings.ff_osd_config.i2c_protocol)
-        ff_osd_set_buttons(0);
-#endif
 }
 
 // Navigate back to the parent menu, restoring the previous selection.
@@ -142,34 +115,12 @@ void osd_menu_update()
     // If menu is not active, only check for activation buttons
     if (!osd_state.menu_active)
     {
-#ifdef KBD_ENABLE
-        // Check cross-core menu open request (from keyboard)
-        bool kbd_open = osd_menu_request;
-        if (kbd_open)
-            osd_menu_request = false;
-#endif
         osd_buttons_update();
 
         if (osd_buttons_apply_release_block())
-        {
-#ifdef OSD_FF_ENABLE
-            if (settings.ff_osd_config.enabled && settings.ff_osd_config.i2c_protocol)
-                ff_osd_set_buttons(0);
-#endif
             return;
-        }
-
-        uint64_t current_time = time_us_64();
-        bool opened_by_long_hold = osd_button_hold_duration_us(2, current_time) > OSD_HOLD_US;
 
         bool open_menu = osd_button_pressed(0) || osd_button_pressed(1) || osd_button_pressed(2);
-#ifdef OSD_FF_ENABLE
-        if (settings.ff_osd_config.enabled && settings.ff_osd_config.i2c_protocol)
-            open_menu = opened_by_long_hold;
-#endif
-#ifdef KBD_ENABLE
-        open_menu |= kbd_open;
-#endif
 
         if (open_menu)
         {
@@ -191,32 +142,10 @@ void osd_menu_update()
             // Always require a full release after opening to avoid immediate
             // repeat navigation or accidental activation in the first frame.
             osd_block_buttons_until_release();
-#ifdef OSD_FF_ENABLE
-            if (settings.ff_osd_config.enabled && settings.ff_osd_config.i2c_protocol)
-                ff_osd_set_buttons(0);
-#endif
-            // Don't process the button press that opened the menu.
-            // Also clear any virtual button events (e.g. BACK/ESC) that were
-            // queued before the menu opened — otherwise a stale BACK would
-            // fire after the release block and immediately close the menu.
             osd_clear_pressed_buttons();
-#ifdef KBD_ENABLE
-            osd_virtual_buttons = 0;
-#endif
         }
         return;
     }
-
-#ifdef KBD_ENABLE
-    // F9 (OSD_HOTKEY_MENU) toggle: close menu if already active
-    if (osd_menu_request)
-    {
-        osd_menu_request = false;
-        osd_menu_hide();
-        osd_menu_init();
-        return;
-    }
-#endif
 
     // Menu is active from here
     // Update button states
@@ -224,10 +153,6 @@ void osd_menu_update()
 
     if (osd_buttons_apply_release_block())
     {
-#ifdef OSD_FF_ENABLE
-        if (settings.ff_osd_config.enabled && settings.ff_osd_config.i2c_protocol)
-            ff_osd_set_buttons(0);
-#endif
         // Keep rendering while input is blocked so menu appears immediately.
         osd_flush_render();
         return;
@@ -250,23 +175,15 @@ void osd_menu_update()
         if (osd_menu.current_menu == MENU_TYPE_MAIN)
             max_items = MAIN_ITEM_COUNT - 1;
         else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
-            max_items = 3; // Output menu: 0-3 (4 items: mode, scanlines, buffering, back)
+            max_items = 5; // Output menu: 0-5 (6 items: mode, scanlines, scandoubler, buffering, frame blend, back)
         else if (osd_menu.current_menu == MENU_TYPE_CAPTURE)
-            max_items = 5; // Capture menu: 0-5 (6 items: freq, mode, divider, sync, mask, back) - divider always shown but dimmed for SELF
+            max_items = 3; // Capture menu: 0-3 (4 items: sync, allow 512x192, inversion, back)
         else if (osd_menu.current_menu == MENU_TYPE_IMAGE_ADJUST)
             max_items = 4; // Image adjust menu: 0-4 (5 items: H-POS, V-POS, DELAY, RESET, BACK)
         else if (osd_menu.current_menu == MENU_TYPE_MASK)
-            max_items = 7; // Mask menu: 0-7 (8 items: F, SSI, KSI, I, B, G, R, BACK)
+            max_items = 7; // Mask menu: 0-7 (8 items: F, SSI, KSI, I, R, G, B, BACK)
         else if (osd_menu.current_menu == MENU_TYPE_ABOUT)
             max_items = 0; // About menu: 0 (1 item: BACK)
-#ifdef MAIN_ITEM_FF_OSD
-        else if (osd_menu.current_menu == MENU_TYPE_FF_OSD)
-            max_items = 6; // FF OSD menu: 0-6 (7 items: ENABLE, PROTOCOL, ROWS, COLUMNS, H_POS, V_POS, BACK)
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-        else if (osd_menu.current_menu == MENU_TYPE_HARDWARE)
-            max_items = 3; // Hardware menu: 0-3 (4 items: ROM BANK, RAM SIZE, GOTEK DRIVE, BACK)
-#endif
         else
             max_items = 0;
 
@@ -284,25 +201,6 @@ void osd_menu_update()
                 osd_adjust_image_parameter(osd_menu_state.selected_item, 1);
                 osd_state.needs_redraw = true;
             }
-            else if (osd_menu.current_menu == MENU_TYPE_CAPTURE && osd_menu_state.tuning_mode && osd_menu_state.selected_item != 1 && osd_menu_state.selected_item != 3)
-            { // Capture parameter adjustment (exclude item 1 - MODE, item 3 - SYNC)
-                osd_adjust_capture_parameter(osd_menu_state.selected_item, 1);
-                osd_state.needs_redraw = true;
-            }
-#ifdef MAIN_ITEM_FF_OSD
-            else if (osd_menu.current_menu == MENU_TYPE_FF_OSD && osd_menu_state.tuning_mode && (osd_menu_state.selected_item == 3 || osd_menu_state.selected_item == 4))
-            { // FF OSD columns or H_POS cycling up
-                osd_adjust_ff_osd_parameter(osd_menu_state.selected_item, 1);
-                osd_state.needs_redraw = true;
-            }
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-            else if (osd_menu.current_menu == MENU_TYPE_HARDWARE && osd_menu_state.tuning_mode)
-            {
-                osd_adjust_hardware_parameter(osd_menu_state.selected_item, 1);
-                osd_state.needs_redraw = true;
-            }
-#endif
             else
             { // Menu navigation mode - move selection up
                 if (osd_menu_state.selected_item > 0)
@@ -327,25 +225,6 @@ void osd_menu_update()
                 osd_adjust_image_parameter(osd_menu_state.selected_item, -1);
                 osd_state.needs_redraw = true;
             }
-            else if (osd_menu.current_menu == MENU_TYPE_CAPTURE && osd_menu_state.tuning_mode && osd_menu_state.selected_item != 1 && osd_menu_state.selected_item != 3)
-            { // Capture parameter adjustment (exclude item 1 - MODE, item 3 - SYNC)
-                osd_adjust_capture_parameter(osd_menu_state.selected_item, -1);
-                osd_state.needs_redraw = true;
-            }
-#ifdef MAIN_ITEM_FF_OSD
-            else if (osd_menu.current_menu == MENU_TYPE_FF_OSD && osd_menu_state.tuning_mode && (osd_menu_state.selected_item == 3 || osd_menu_state.selected_item == 4))
-            { // FF OSD columns or H_POS cycling down
-                osd_adjust_ff_osd_parameter(osd_menu_state.selected_item, -1);
-                osd_state.needs_redraw = true;
-            }
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-            else if (osd_menu.current_menu == MENU_TYPE_HARDWARE && osd_menu_state.tuning_mode)
-            {
-                osd_adjust_hardware_parameter(osd_menu_state.selected_item, -1);
-                osd_state.needs_redraw = true;
-            }
-#endif
             else
             { // Menu navigation mode - move selection down
                 if (osd_menu_state.selected_item < max_items)
@@ -379,18 +258,6 @@ void osd_menu_update()
                 { // Image Adjust
                     menu_changed = osd_menu_enter_submenu(MENU_TYPE_IMAGE_ADJUST);
                 }
-#ifdef MAIN_ITEM_FF_OSD
-                else if (osd_menu_state.selected_item == MAIN_ITEM_FF_OSD)
-                { // FF OSD Config
-                    menu_changed = osd_menu_enter_submenu(MENU_TYPE_FF_OSD);
-                }
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-                else if (osd_menu_state.selected_item == MAIN_ITEM_HARDWARE)
-                { // Hardware Config
-                    menu_changed = osd_menu_enter_submenu(MENU_TYPE_HARDWARE);
-                }
-#endif
                 else if (osd_menu_state.selected_item == MAIN_ITEM_ABOUT)
                 { // About
                     menu_changed = osd_menu_enter_submenu(MENU_TYPE_ABOUT);
@@ -411,13 +278,14 @@ void osd_menu_update()
             }
             else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
             {                                // Output submenu selection
-                uint8_t back_item_index = 3; // 4 items (mode, scanlines, buffering, back)
+                uint8_t back_item_index = 5; // 6 items (mode, scanlines, scandoubler, buffering, frame blend, back)
+                bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
 
                 if (osd_menu_state.selected_item == back_item_index)
                 { // Back to Main
                     menu_changed = osd_menu_go_back();
                 }
-                else if (osd_menu_state.selected_item == 0)
+                else if (osd_menu_state.selected_item == 0 && !sc_vga)
                 { // Video mode selection - enter/exit tuning mode
                     if (osd_menu_state.tuning_mode)
                     { // Exit tuning mode and apply video mode change
@@ -430,8 +298,6 @@ void osd_menu_update()
                             settings.shX = video_modes[settings.video_out_mode]->shX;
                             settings.shY = video_modes[settings.video_out_mode]->shY;
                             start_video_output(active_video_output);
-                            // Adjust capture frequency for new system clock
-                            set_capture_frequency(settings.frequency);
                         }
                         osd_menu_state.tuning_mode = false;
                     }
@@ -453,9 +319,9 @@ void osd_menu_update()
                         // When SCANLINES_ENABLE_LOW_RES is defined, scanlines are supported for all div values
                         scanlines_supported = true;
 #else
-                        // When SCANLINES_ENABLE_LOW_RES is not defined, only support div 3 and 4
+                        // When SCANLINES_ENABLE_LOW_RES is not defined, support div 3 and 4 (plus VGA scandoubler)
                         uint8_t div = video_modes[settings.video_out_mode]->div;
-                        scanlines_supported = (div == 3 || div == 4);
+                        scanlines_supported = (div == 3 || div == 4 || settings.scandoubler_mode);
 #endif
                     }
 
@@ -464,54 +330,85 @@ void osd_menu_update()
                         settings.scanlines_mode = !settings.scanlines_mode;
                         set_scanlines_mode();
                         osd_state.needs_redraw = true;
+                        menu_changed = true;
                     }
                 }
                 else if (osd_menu_state.selected_item == 2)
+                { // True line scandoubler - VGA 576p@50 genlock toggle
+                    if (settings.video_out_type == VGA)
+                    {
+                        volatile uint8_t *raw_sc = (volatile uint8_t *)&settings.scandoubler_mode;
+                        uint8_t next_sc = (*raw_sc == 0) ? 1 : 0;
+                        *raw_sc = next_sc;
+                        apply_scandoubler_mode(next_sc != 0);
+                        osd_state.needs_redraw = true;
+                        menu_changed = true;
+                    }
+                }
+                else if (osd_menu_state.selected_item == 3 && !sc_vga)
                 { // Buffering - toggle between X1 and X3
                     settings.buffering_mode = !settings.buffering_mode;
                     extern void set_buffering_mode(bool);
                     set_buffering_mode(settings.buffering_mode);
                     osd_state.needs_redraw = true;
+                    menu_changed = true;
+                }
+                else if (osd_menu_state.selected_item == 4 && !sc_vga)
+                { // Frame blend - RGBI 2-frame averaging toggle
+                    volatile uint8_t *raw_fb = (volatile uint8_t *)&settings.frame_blend;
+                    uint8_t next_fb = (*raw_fb == 0) ? 1 : 0;
+                    *raw_fb = next_fb;
+                    if (active_capture_mode != CAP_MODE_MONO)
+                        apply_frame_blend_mode(next_fb != 0);
+                    osd_state.needs_redraw = true;
+                    menu_changed = true;
                 }
             }
             else if (osd_menu.current_menu == MENU_TYPE_CAPTURE)
             {                                // Capture submenu selection
-                uint8_t back_item_index = 5; // Always 6 items (freq, mode, divider, sync, mask, back)
+                uint8_t back_item_index = 3; // 4 items: SYNC, ALLOW 512X192, INVERSION, BACK
 
                 if (osd_menu_state.selected_item == back_item_index)
                 { // Back to Main
                     menu_changed = osd_menu_go_back();
                 }
-                else if (osd_menu_state.selected_item == 1)
-                { // Capture mode - toggle between SELF and EXT
-                    settings.cap_sync_mode = (settings.cap_sync_mode == SELF) ? EXT : SELF;
-                    restart_capture = true;
+                else if (osd_menu_state.selected_item == 0)
+                { // Sync - toggle between COMPOSITE and SEPARATE
+                    volatile uint8_t *raw_sync = (volatile uint8_t *)&settings.video_sync_mode;
+                    uint8_t next_sync = (*raw_sync == 0) ? 1 : 0;
+                    *raw_sync = next_sync;
+                    set_video_sync_mode(next_sync != 0);
                     osd_state.needs_redraw = true;
+                    menu_changed = true;
+                }
+                else if (osd_menu_state.selected_item == 1)
+                { // Allow 512x192 (14M MONO vs 14M/2 RGBI) toggle
+                    volatile uint8_t *raw_allow = (volatile uint8_t *)&settings.allow_512x192;
+                    uint8_t next_allow = (*raw_allow == 0) ? 1 : 0;
+                    *raw_allow = next_allow;
+                    osd_state.needs_redraw = true;
+                    menu_changed = true;
                 }
                 else if (osd_menu_state.selected_item == 2)
-                { // Divider
-                    // Only allow tuning mode if EXT mode
-                    if (settings.cap_sync_mode == EXT)
-                    {
-                        osd_menu_state.tuning_mode = !osd_menu_state.tuning_mode;
-                        osd_state.needs_redraw = true;
-                    }
-                }
-                else if (osd_menu_state.selected_item == 3)
-                { // Sync - toggle between COMPOSITE and SEPARATE
-                    settings.video_sync_mode = !settings.video_sync_mode;
-                    set_video_sync_mode(settings.video_sync_mode);
-                    osd_state.needs_redraw = true;
-                }
-                else if (osd_menu_state.selected_item == 4)
-                { // Mask - open mask submenu
+                { // Inversion - open pin inversion mask submenu
                     menu_changed = osd_menu_enter_submenu(MENU_TYPE_MASK);
                 }
+            }
+            else if (osd_menu.current_menu == MENU_TYPE_MASK)
+            {                                // Mask submenu selection
+                uint8_t back_item_index = 7; // 8 items: F, SSI, KSI, I, R, G, B, BACK
+
+                if (osd_menu_state.selected_item == back_item_index)
+                { // Back to Capture
+                    menu_changed = osd_menu_go_back();
+                }
                 else
-                { // Other adjustable parameters (0)
-                    // Toggle tuning mode for adjustable parameters
-                    osd_menu_state.tuning_mode = !osd_menu_state.tuning_mode;
+                { // Toggle selected pin inversion bit
+                    uint8_t bit_pos = mask_bit_positions[osd_menu_state.selected_item];
+                    uint8_t bit_mask = (uint8_t)(1u << bit_pos);
+                    set_pin_inversion_mask(settings.pin_inversion_mask ^ bit_mask);
                     osd_state.needs_redraw = true;
+                    menu_changed = true;
                 }
             }
             else if (osd_menu.current_menu == MENU_TYPE_IMAGE_ADJUST)
@@ -523,10 +420,19 @@ void osd_menu_update()
                     menu_changed = osd_menu_go_back();
                 }
                 else if (osd_menu_state.selected_item == 3)
-                { // Reset to defaults
-                    set_capture_shX(shX_DEF);
-                    set_capture_shY(shY_DEF);
-                    set_capture_delay(DELAY_DEF);
+                { // Reset to defaults for active mode
+                    if (active_capture_mode == CAP_MODE_MONO)
+                    {
+                        set_capture_shX(shX_MONO_DEF);
+                        set_capture_shY(shY_MONO_DEF);
+                        set_capture_delay(DELAY_MONO_DEF);
+                    }
+                    else
+                    {
+                        set_capture_shX(shX_DEF);
+                        set_capture_shY(shY_DEF);
+                        set_capture_delay(DELAY_DEF);
+                    }
                     osd_state.needs_redraw = true;
                     osd_menu_hide(); // Hide menu after resetting to defaults
                     menu_changed = true;
@@ -538,92 +444,6 @@ void osd_menu_update()
                     osd_state.needs_redraw = true;
                 }
             }
-            else if (osd_menu.current_menu == MENU_TYPE_MASK)
-            {                                // Mask submenu selection
-                uint8_t back_item_index = 7; // 8 items: F, SSI, KSI, I, B, G, R, BACK
-
-                if (osd_menu_state.selected_item == back_item_index)
-                { // Back to Capture
-                    menu_changed = osd_menu_go_back();
-                }
-                else
-                { // Toggle the selected mask bit
-                    uint8_t bit_pos = mask_bit_positions[osd_menu_state.selected_item];
-                    uint8_t bit_mask = 1 << bit_pos;
-                    settings.pin_inversion_mask ^= bit_mask;
-                    set_pin_inversion_mask(settings.pin_inversion_mask);
-                    osd_state.needs_redraw = true;
-                }
-            }
-#ifdef MAIN_ITEM_FF_OSD
-            else if (osd_menu.current_menu == MENU_TYPE_FF_OSD)
-            {                                // FF OSD submenu selection
-                uint8_t back_item_index = 6; // 7 items: ENABLE, PROTOCOL, ROWS, COLUMNS, H_POS, V_POS, BACK
-
-                if (osd_menu_state.selected_item == back_item_index)
-                { // Back to Main
-                    menu_changed = osd_menu_go_back();
-                }
-                else if (osd_menu_state.selected_item == 0)
-                { // Enable - toggle
-                    osd_adjust_ff_osd_parameter(0, 0);
-                    osd_state.needs_redraw = true;
-                }
-                else if (osd_menu_state.selected_item == 1)
-                { // Protocol - toggle
-                    osd_adjust_ff_osd_parameter(1, 0);
-                    osd_state.needs_redraw = true;
-                }
-                else if (osd_menu_state.selected_item == 2)
-                { // Rows - toggle 2/4 (only when LCD_HD44780)
-                    if (!settings.ff_osd_config.i2c_protocol)
-                    {
-                        osd_adjust_ff_osd_parameter(2, 0);
-                        osd_state.needs_redraw = true;
-                    }
-                }
-                else if (osd_menu_state.selected_item == 3)
-                { // Columns - enter/exit tuning mode (only when LCD_HD44780)
-                    if (!settings.ff_osd_config.i2c_protocol)
-                    {
-                        osd_menu_state.tuning_mode = !osd_menu_state.tuning_mode;
-                        osd_state.needs_redraw = true;
-                    }
-                }
-                else if (osd_menu_state.selected_item == 4)
-                { // H_POS - enter/exit tuning mode
-                    osd_menu_state.tuning_mode = !osd_menu_state.tuning_mode;
-                    osd_state.needs_redraw = true;
-                }
-                else if (osd_menu_state.selected_item == 5)
-                { // V_POS - toggle top/bottom
-                    osd_adjust_ff_osd_parameter(5, 0);
-                    osd_state.needs_redraw = true;
-                }
-            }
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-            else if (osd_menu.current_menu == MENU_TYPE_HARDWARE)
-            {                                // Hardware submenu selection
-                uint8_t back_item_index = 3; // 4 items: ROM BANK, RAM SIZE, GOTEK DRIVE, BACK
-
-                if (osd_menu_state.selected_item == back_item_index)
-                { // Back to Main
-                    menu_changed = osd_menu_go_back();
-                }
-                else if (osd_menu_state.selected_item == 1)
-                { // RAM SIZE - toggle directly
-                    settings.hw_config.ram_size = !settings.hw_config.ram_size;
-                    hw_set_ram_size(settings.hw_config.ram_size);
-                    osd_state.needs_redraw = true;
-                }
-                else
-                { // ROM BANK / GOTEK DRIVE - enter/exit tuning mode
-                    osd_menu_state.tuning_mode = !osd_menu_state.tuning_mode;
-                    osd_state.needs_redraw = true;
-                }
-            }
-#endif
             else if (osd_menu.current_menu == MENU_TYPE_ABOUT)
             { // About submenu - only BACK button
                 if (osd_menu_state.selected_item == 0)
@@ -638,54 +458,17 @@ void osd_menu_update()
             }
 
             if (menu_changed)
-            {
                 osd_block_buttons_until_release();
-#ifdef KBD_ENABLE
-                // Discard any BACK/SEL events that arrived during the action
-                // so they don't fire unexpectedly after the block clears.
-                osd_virtual_buttons = 0;
-#endif
-            }
 
             osd_buttons.sel_pressed = false;
         }
-#ifdef KBD_ENABLE
-        // Handle BACK (ESC key via virtual buttons)
-        uint8_t virt = osd_virtual_buttons;
 
-        if (virt & OSD_VIRT_BACK)
+        static capture_mode_t last_cap_mode = CAP_MODE_RGBI;
+        if (last_cap_mode != active_capture_mode)
         {
-            osd_virtual_buttons &= ~OSD_VIRT_BACK;
-            osd_update_activity();
-
-            if (osd_menu_state.tuning_mode)
-            {
-                osd_menu_state.tuning_mode = false;
-                osd_state.needs_redraw = true;
-            }
-            else if (osd_menu.menu_depth > 0)
-            {
-                osd_menu_go_back();
-                osd_block_buttons_until_release();
-            }
-            else
-                osd_menu_hide();
+            last_cap_mode = active_capture_mode;
+            osd_state.needs_redraw = true;
         }
-#endif
-
-#ifdef MAIN_ITEM_FF_OSD
-        // Re-render when Gotek reports a new column count asynchronously (Core 1 update)
-        if (osd_menu.current_menu == MENU_TYPE_FF_OSD && settings.ff_osd_config.i2c_protocol)
-        {
-            static uint8_t last_ff_cols = 0;
-
-            if (ff_osd_display.cols != last_ff_cols)
-            {
-                last_ff_cols = ff_osd_display.cols;
-                osd_state.needs_redraw = true;
-            }
-        }
-#endif
 
         osd_flush_render();
     }
@@ -710,12 +493,12 @@ static inline void menu_item_colors(bool selected, bool tuning, uint8_t color, u
 {
     if (selected && tuning)
     {
-        *fg = OSD_COLOR_BACKGROUND;
+        *fg = OSD_COLOR_TEXT;
         *bg = OSD_COLOR_SELECTED;
     }
     else if (selected)
     {
-        *fg = OSD_COLOR_BACKGROUND;
+        *fg = (color == OSD_COLOR_DIMMED) ? OSD_COLOR_TEXT : OSD_COLOR_BACKGROUND;
         *bg = color;
     }
     else
@@ -732,12 +515,6 @@ static void render_main_menu()
         "OUTPUT SETTINGS",
         "CAPTURE SETTINGS",
         "IMAGE ADJUST",
-#ifdef MAIN_ITEM_FF_OSD
-        "FF OSD CONFIG",
-#endif
-#ifdef MAIN_ITEM_HARDWARE
-        "HARDWARE CONFIG",
-#endif
         "ABOUT",
         "SAVE",
         "EXIT"};
@@ -757,7 +534,7 @@ static void render_main_menu()
 
 static void render_output_menu()
 {
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "OUTPUT SETTINGS", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "OUTPUT SETTINGS", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
     const char *mode_names_dvi[] = {
         "640X480@60",
@@ -765,6 +542,7 @@ static void render_output_menu()
     };
     const char *mode_names_vga[] = {
         "640X480@60",
+        "768X576@60",
         "800X600@60",
         "1024X768@60 DIV3",
         "1024X768@60 DIV4",
@@ -772,14 +550,17 @@ static void render_output_menu()
         "1280X1024@60 DIV4",
     };
     const char *current_mode_name = "UNKNOWN";
+    bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
     {
         uint8_t row = OSD_MENU_START_ROW + i;
         uint8_t color = OSD_COLOR_TEXT;
         uint8_t fg_color, bg_color;
 
-        if (i == 1)
+        if (i == 0 && sc_vga)
+            color = OSD_COLOR_DIMMED;
+        else if (i == 1)
         {
             if (settings.video_out_type == DVI)
                 color = OSD_COLOR_DIMMED;
@@ -788,17 +569,25 @@ static void render_output_menu()
 #ifndef SCANLINES_ENABLE_LOW_RES
                 uint8_t div = video_modes[settings.video_out_mode]->div;
 
-                if (div != 3 && div != 4)
+                if (div != 3 && div != 4 && !settings.scandoubler_mode)
                     color = OSD_COLOR_DIMMED;
 #endif
             }
         }
+        else if (i == 2 && settings.video_out_type == DVI)
+            color = OSD_COLOR_DIMMED;
+        else if ((i == 3 || i == 4) && sc_vga)
+            color = OSD_COLOR_DIMMED;
+        else if (i == 4 && active_capture_mode == CAP_MODE_MONO)
+            color = OSD_COLOR_DIMMED;
 
-        menu_item_colors(i == osd_menu_state.selected_item, i == 0 && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
+        menu_item_colors(i == osd_menu_state.selected_item, i == 0 && !sc_vga && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
 
         if (i == 0)
         {
-            if (settings.video_out_type == DVI)
+            if (sc_vga)
+                current_mode_name = "576P@50 GENLOCK";
+            else if (settings.video_out_type == DVI)
             {
                 if (settings.video_out_mode == MODE_640x480_60Hz)
                     current_mode_name = mode_names_dvi[0];
@@ -809,96 +598,63 @@ static void render_output_menu()
             {
                 if (settings.video_out_mode == MODE_640x480_60Hz)
                     current_mode_name = mode_names_vga[0];
-                else if (settings.video_out_mode == MODE_800x600_60Hz)
+                else if (settings.video_out_mode == MODE_768x576_60Hz)
                     current_mode_name = mode_names_vga[1];
-                else if (settings.video_out_mode == MODE_1024x768_60Hz_d3)
+                else if (settings.video_out_mode == MODE_800x600_60Hz)
                     current_mode_name = mode_names_vga[2];
-                else if (settings.video_out_mode == MODE_1024x768_60Hz_d4)
+                else if (settings.video_out_mode == MODE_1024x768_60Hz_d3)
                     current_mode_name = mode_names_vga[3];
-                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d3)
+                else if (settings.video_out_mode == MODE_1024x768_60Hz_d4)
                     current_mode_name = mode_names_vga[4];
-                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d4)
+                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d3)
                     current_mode_name = mode_names_vga[5];
+                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d4)
+                    current_mode_name = mode_names_vga[6];
             }
 
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "MODE", current_mode_name);
         }
         else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "SCANLINES", settings.scanlines_mode ? "ON" : "OFF");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANLINES", settings.scanlines_mode ? "ON" : "OFF");
         else if (i == 2)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANDOUBLER", settings.scandoubler_mode ? "ON" : "OFF");
         else if (i == 3)
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
+        else if (i == 4)
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", settings.frame_blend ? "ON" : "OFF");
+        else if (i == 5)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
-        if (i == 0 && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
+        if (i == 0 && !sc_vga && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
             osd_text_set_char(row, 1, '>', fg_color, bg_color);
     }
 }
 
 static void render_capture_menu()
 {
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "CAPTURE SETTINGS", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "CAPTURE SETTINGS", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 4; i++)
     {
         uint8_t row = OSD_MENU_START_ROW + i;
-        uint8_t color = OSD_COLOR_TEXT;
         uint8_t fg_color, bg_color;
 
-        if (i == 2 && settings.cap_sync_mode != EXT)
-            color = OSD_COLOR_DIMMED;
-
-        menu_item_colors(i == osd_menu_state.selected_item, i < 5 && i != 1 && i != 3 && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
+        menu_item_colors(i == osd_menu_state.selected_item, false, OSD_COLOR_TEXT, &fg_color, &bg_color);
 
         if (i == 0)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %lu", "FREQ", settings.frequency);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "SYNC", settings.video_sync_mode ? "SEPARATE" : "COMPOSITE");
         else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "MODE", settings.cap_sync_mode == SELF ? "SELF-SYNC" : "EXTERNAL");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "ALLOW 512X192", settings.allow_512x192 ? "ON" : "OFF");
         else if (i == 2)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "DIVIDER", settings.ext_clk_divider);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "INVERSION", ">");
         else if (i == 3)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "SYNC", settings.video_sync_mode ? "SEPARATE" : "COMPOSITE");
-        else if (i == 4)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "MASK", ">");
-        else if (i == 5)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
-
-        if (i < 5 && i != 1 && i != 3 && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
-            osd_text_set_char(row, 1, '>', fg_color, bg_color);
-    }
-}
-
-static void render_image_adjust_menu()
-{
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "IMAGE ADJUST", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
-
-    for (int i = 0; i < 5; i++)
-    {
-        uint8_t row = OSD_MENU_START_ROW + i;
-        uint8_t color = OSD_COLOR_TEXT;
-        uint8_t fg_color, bg_color;
-
-        menu_item_colors(i == osd_menu_state.selected_item, i < 3 && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
-
-        if (i == 0)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "H_POS", shX_MAX - settings.shX);
-        else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "V_POS", settings.shY);
-        else if (i == 2)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "DELAY", settings.delay);
-        else if (i == 3)
-            osd_text_print(row, 2, "RESET TO DEFAULTS", fg_color, bg_color, 0);
-        else if (i == 4)
-            osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
-
-        if (i < 3 && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
-            osd_text_set_char(row, 1, '>', fg_color, bg_color);
     }
 }
 
 static void render_mask_menu()
 {
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "PIN INVERSION MASK", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "PIN INVERSION MASK", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
     const char *mask_items[] = {
         "F   (FREQ)",
@@ -914,6 +670,7 @@ static void render_mask_menu()
     {
         uint8_t row = OSD_MENU_START_ROW + i;
         uint8_t fg_color, bg_color;
+
         menu_item_colors(i == osd_menu_state.selected_item, false, OSD_COLOR_TEXT, &fg_color, &bg_color);
 
         if (i < 7)
@@ -927,108 +684,46 @@ static void render_mask_menu()
     }
 }
 
-#ifdef MAIN_ITEM_FF_OSD
-static void render_ff_osd_menu()
+static void render_image_adjust_menu()
 {
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "FF OSD CONFIG", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "IMAGE ADJUST", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
-    const char *h_pos_names[] = {
-        "LEFT",
-        "LEFT-CENTER",
-        "CENTER",
-        "CENTER-RIGHT",
-        "RIGHT",
-    };
+    int16_t h_pos = (active_capture_mode == CAP_MODE_MONO) ? (shX_MONO_MAX - settings.shX_mono) : (shX_MAX - settings.shX);
+    int16_t v_pos = (active_capture_mode == CAP_MODE_MONO) ? settings.shY_mono : settings.shY;
+    int8_t dly = (active_capture_mode == CAP_MODE_MONO) ? settings.delay_mono : settings.delay;
 
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 5; i++)
     {
         uint8_t row = OSD_MENU_START_ROW + i;
         uint8_t color = OSD_COLOR_TEXT;
         uint8_t fg_color, bg_color;
 
-        // Dim ROWS and COLUMNS when protocol is FlashFloppy (not LCD_HD44780)
-        if ((i == 2 || i == 3) && settings.ff_osd_config.i2c_protocol)
-            color = OSD_COLOR_DIMMED;
-
-        menu_item_colors(i == osd_menu_state.selected_item,
-                         osd_menu_state.tuning_mode && ((i == 3 && !settings.ff_osd_config.i2c_protocol) || i == 4),
-                         color, &fg_color, &bg_color);
+        menu_item_colors(i == osd_menu_state.selected_item, i < 3 && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
 
         if (i == 0)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "ENABLE", settings.ff_osd_config.enabled ? "ON" : "OFF");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "H_POS", h_pos);
         else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "PROTOCOL", settings.ff_osd_config.i2c_protocol ? "FLASHFLOPPY" : "LCD HD44780");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "V_POS", v_pos);
         else if (i == 2)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "ROWS", settings.ff_osd_config.i2c_protocol ? ff_osd_display.rows : settings.ff_osd_config.rows);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "DELAY", dly);
         else if (i == 3)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %d", "COLUMNS", settings.ff_osd_config.i2c_protocol ? ff_osd_display.cols : settings.ff_osd_config.cols);
+            osd_text_print(row, 2, "RESET TO DEFAULTS", fg_color, bg_color, 0);
         else if (i == 4)
-        {
-            uint8_t hp = settings.ff_osd_config.h_position;
-            const char *hp_name = (hp >= 1 && hp <= 5) ? h_pos_names[hp - 1] : "CENTER";
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "H_POS", hp_name);
-        }
-        else if (i == 5)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "V_POS", settings.ff_osd_config.v_position ? "BOTTOM" : "TOP");
-        else if (i == 6)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
-        if ((i == 3 && !settings.ff_osd_config.i2c_protocol && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode) ||
-            (i == 4 && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode))
+        if (i < 3 && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
             osd_text_set_char(row, 1, '>', fg_color, bg_color);
     }
 }
-#endif
-
-#ifdef MAIN_ITEM_HARDWARE
-static void render_hardware_menu()
-{
-    const char *drive_names[] = {
-        "OFF",
-        "A",
-        "B",
-    };
-
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "HARDWARE CONFIG", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
-
-    for (int i = 0; i < 4; i++)
-    {
-        uint8_t row = OSD_MENU_START_ROW + i;
-        uint8_t color = OSD_COLOR_TEXT;
-        uint8_t fg_color, bg_color;
-
-        // item 1 (RAM SIZE) is a direct toggle — never enters tuning mode
-        bool item_in_tuning = (i != 1) && osd_menu_state.tuning_mode;
-        menu_item_colors(i == osd_menu_state.selected_item, item_in_tuning, color, &fg_color, &bg_color);
-
-        if (i == 0)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-12s %d", "ROM BANK", settings.hw_config.rom_bank);
-        else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-12s %d", "RAM (KB)", settings.hw_config.ram_size ? 1024 : 128);
-        else if (i == 2)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-12s %s", "GOTEK DRIVE", drive_names[settings.hw_config.gotek_drive]);
-        else if (i == 3)
-            osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
-
-        if (item_in_tuning && i == osd_menu_state.selected_item)
-            osd_text_set_char(row, 1, '>', fg_color, bg_color);
-    }
-}
-#endif
 
 static void render_about_menu()
 {
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "ABOUT", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "ABOUT", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
     osd_text_printf(OSD_MENU_START_ROW, 2, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0, "VERSION   %s", FW_VERSION);
     osd_text_printf(OSD_MENU_START_ROW + 1, 2, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0, "BOARD     %s", HW_VERSION);
 
-    osd_text_print(OSD_MENU_START_ROW + 3, 2, GIT_REPO_URL_1, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
-    osd_text_print(OSD_MENU_START_ROW + 4, 2, GIT_REPO_URL_2, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
-    osd_text_print(OSD_MENU_START_ROW + 5, 2, GIT_REPO_URL_3, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
-#ifdef GIT_REPO_URL_4
-    osd_text_print(OSD_MENU_START_ROW + 6, 2, GIT_REPO_URL_4, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
-#endif
+    osd_text_print_centered(OSD_MENU_START_ROW + 3, GIT_REPO_URL_1, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
 
     uint8_t fg_color, bg_color;
     menu_item_colors(osd_menu_state.selected_item == 0, false, OSD_COLOR_TEXT, &fg_color, &bg_color);
@@ -1036,19 +731,37 @@ static void render_about_menu()
     osd_text_print(OSD_MENU_START_ROW + 7, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 }
 
+static void render_bottom_input_status()
+{
+    uint8_t bottom_row = osd_mode.rows - 1;
+    for (uint8_t col = 1; col < osd_mode.columns - 1; col++)
+        osd_text_set_char(bottom_row, col, OSD_CHAR_BORDER_HB, OSD_COLOR_BORDER, OSD_COLOR_BACKGROUND);
+
+    const char *input_str;
+    if (active_capture_mode == CAP_MODE_MONO)
+        input_str = " Input: 14M MONO ";
+    else if (active_capture_mode == CAP_MODE_RGBI_3_5M)
+        input_str = " Input: 3.5M RGBI ";
+    else if (active_capture_mode == CAP_MODE_RGBI_14M_DIV2)
+        input_str = " Input: 14M/2 RGBI ";
+    else
+        input_str = " Input: 7M RGBI ";
+    uint8_t len = (uint8_t)strlen(input_str);
+    uint8_t start_col = (osd_mode.columns - len) / 2;
+
+    for (uint8_t i = 0; i < len; i++)
+        osd_text_set_char(bottom_row, start_col + i, (uint8_t)input_str[i], OSD_COLOR_INPUT, OSD_COLOR_BACKGROUND);
+}
+
 void osd_update_text_buffer()
 { // Clear text buffer
     osd_clear_text_buffer();
 
     // Draw header
-#if defined(BOARD_LEO_V2) || defined(BOARD_LEO_V3) || defined(BOARD_LEO_V3_2040BT)
-    const char *title = "ZX PENTAGON LEO 1024K";
-#else
     const char *title = settings.video_out_type == VGA ? "ZX RGBI TO VGA CONVERTER" : "ZX RGBI TO HDMI CONVERTER";
-#endif
 
-    osd_text_print_centered(OSD_TITLE_ROW, title, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
-    osd_text_print_centered(OSD_SUBTITLE_ROW, "SETUP MENU", OSD_COLOR_SELECTED, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_TITLE_ROW, title, OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
+    osd_text_print_centered(OSD_SUBTITLE_ROW, "SETUP MENU", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
     // Render menu based on current menu type
     switch (osd_menu.current_menu)
@@ -1076,152 +789,60 @@ void osd_update_text_buffer()
     case MENU_TYPE_ABOUT:
         render_about_menu();
         break;
-
-#ifdef MAIN_ITEM_FF_OSD
-    case MENU_TYPE_FF_OSD:
-        render_ff_osd_menu();
-        break;
-#endif
-
-#ifdef MAIN_ITEM_HARDWARE
-    case MENU_TYPE_HARDWARE:
-        render_hardware_menu();
-        break;
-#endif
     }
+
+    render_bottom_input_status();
 }
 
 void osd_adjust_image_parameter(uint8_t param_index, int8_t direction)
 {
+    bool is_mono = (active_capture_mode == CAP_MODE_MONO);
+
     switch (param_index)
     {
     case 0: // Horizontal Position (shX)
-        if (direction > 0 && settings.shX > shX_MIN)
-            set_capture_shX(settings.shX - 1);
-        else if (direction < 0 && settings.shX < shX_MAX)
-            set_capture_shX(settings.shX + 1);
-
+        if (is_mono)
+        {
+            if (direction > 0 && settings.shX_mono > shX_MONO_MIN)
+                set_capture_shX(settings.shX_mono - 1);
+            else if (direction < 0 && settings.shX_mono < shX_MONO_MAX)
+                set_capture_shX(settings.shX_mono + 1);
+        }
+        else
+        {
+            if (direction > 0 && settings.shX > shX_MIN)
+                set_capture_shX(settings.shX - 1);
+            else if (direction < 0 && settings.shX < shX_MAX)
+                set_capture_shX(settings.shX + 1);
+        }
         break;
 
     case 1: // Vertical Position (shY)
-        if (direction > 0 && settings.shY < shY_MAX)
-            set_capture_shY(settings.shY + 1);
-        else if (direction < 0 && settings.shY > shY_MIN)
-            set_capture_shY(settings.shY - 1);
-
+        if (is_mono)
+        {
+            if (direction > 0 && settings.shY_mono < shY_MONO_MAX)
+                set_capture_shY(settings.shY_mono + 1);
+            else if (direction < 0 && settings.shY_mono > shY_MONO_MIN)
+                set_capture_shY(settings.shY_mono - 1);
+        }
+        else
+        {
+            if (direction > 0 && settings.shY < shY_MAX)
+                set_capture_shY(settings.shY + 1);
+            else if (direction < 0 && settings.shY > shY_MIN)
+                set_capture_shY(settings.shY - 1);
+        }
         break;
 
     case 2: // Delay
-        if (direction > 0 && settings.delay < DELAY_MAX)
-        {
-            settings.delay++;
-            set_capture_delay(settings.delay);
-        }
-        else if (direction < 0 && settings.delay > DELAY_MIN)
-        {
-            settings.delay--;
-            set_capture_delay(settings.delay);
-        }
-
+    {
+        int8_t dly = is_mono ? settings.delay_mono : settings.delay;
+        if (direction > 0 && dly < DELAY_MAX)
+            set_capture_delay(dly + 1);
+        else if (direction < 0 && dly > DELAY_MIN)
+            set_capture_delay(dly - 1);
         break;
     }
-}
-
-void osd_adjust_capture_parameter(uint8_t param_index, int8_t direction)
-{
-    static const uint32_t freq_presets[] = {
-        7000000, // ZX Spectrum 16K/48K
-        7093800, // ZX Spectrum 128/+2/+2A/+3
-    };
-    static const uint8_t freq_presets_count = count_of(freq_presets);
-
-    switch (param_index)
-    {
-    case 0: // Frequency
-    {
-        uint32_t freq_step = 100; // Base step: 100Hz
-        uint64_t current_time = time_us_64();
-
-        // Determine which button is being used (UP or DOWN)
-        uint8_t button_index = (direction > 0) ? 0 : 1; // 0=UP, 1=DOWN
-
-        // Calculate step size based on key hold duration
-        if (osd_buttons.key_held[button_index])
-        {
-            uint64_t hold_duration = current_time - osd_buttons.key_hold_start[button_index];
-
-            // Progressive step increase based on hold time and current frequency alignment
-            if (hold_duration > 5000000 && (settings.frequency % 100000 == 0))
-                freq_step = 100000; // After 5 seconds and 100kHz alignment: 100kHz steps
-            else if (hold_duration > 2000000 && (settings.frequency % 10000 == 0))
-                freq_step = 10000; // After 2 seconds and 10kHz alignment: 10kHz steps
-            else if (hold_duration > 1000000 && (settings.frequency % 1000 == 0))
-                freq_step = 1000; // After 1 second and 1kHz alignment: 1kHz steps
-            else
-                freq_step = 100; // First second: 100Hz steps
-        }
-
-        uint32_t new_freq = settings.frequency;
-
-        if (direction > 0 && new_freq <= FREQUENCY_MAX - freq_step)
-            new_freq += freq_step;
-        else if (direction < 0 && new_freq >= FREQUENCY_MIN + freq_step)
-            new_freq -= freq_step;
-
-        // Snap to the nearest preset in the direction of travel.
-        // When counting up, pick the lowest preset above current freq;
-        // when counting down, pick the highest preset below current freq.
-        {
-            uint32_t snap = 0;
-            bool found = false;
-            for (uint8_t i = 0; i < freq_presets_count; i++)
-            {
-                uint32_t preset = freq_presets[i];
-                if (settings.frequency == preset)
-                {
-                    found = false; // Already at preset, keep counting past it
-                    break;
-                }
-                if (direction > 0 && settings.frequency < preset && new_freq >= preset - freq_step)
-                {
-                    // Counting up: take the first (lowest) qualifying preset
-                    snap = preset;
-                    found = true;
-                    break;
-                }
-                if (direction < 0 && settings.frequency > preset && new_freq <= preset + freq_step)
-                {
-                    // Counting down: keep updating to find the highest qualifying preset
-                    snap = preset;
-                    found = true;
-                }
-            }
-            if (found)
-            {
-                new_freq = snap;
-                osd_block_buttons_until_release();
-            }
-        }
-
-        settings.frequency = new_freq;
-        // Apply frequency change immediately
-        set_capture_frequency(settings.frequency);
-    }
-
-    break;
-
-    case 2: // External clock divider (only when cap_sync_mode == EXT)
-        if (settings.cap_sync_mode == EXT)
-        {
-            if (direction > 0 && settings.ext_clk_divider < EXT_CLK_DIVIDER_MAX)
-                settings.ext_clk_divider++;
-            else if (direction < 0 && settings.ext_clk_divider > EXT_CLK_DIVIDER_MIN)
-                settings.ext_clk_divider--;
-            // Set the new divider immediately
-            set_ext_clk_divider(settings.ext_clk_divider);
-        }
-
-        break;
     }
 }
 
@@ -1233,6 +854,7 @@ void osd_adjust_video_mode(int8_t direction)
     };
     video_out_mode_t modes_vga[] = {
         MODE_640x480_60Hz,
+        MODE_768x576_60Hz,
         MODE_800x600_60Hz,
         MODE_1024x768_60Hz_d3,
         MODE_1024x768_60Hz_d4,
@@ -1278,99 +900,3 @@ void osd_adjust_video_mode(int8_t direction)
     // Update mode in settings (don't apply yet - wait for SEL press)
     settings.video_out_mode = modes[new_index];
 }
-
-#ifdef MAIN_ITEM_FF_OSD
-void osd_adjust_ff_osd_parameter(uint8_t param_index, int8_t direction)
-{
-    switch (param_index)
-    {
-    case 0: // Enable toggle
-        settings.ff_osd_config.enabled = !settings.ff_osd_config.enabled;
-
-        if (settings.ff_osd_config.enabled)
-            ff_osd_needs_i2c_init = true;
-
-        break;
-
-    case 1: // Protocol toggle
-        settings.ff_osd_config.i2c_protocol = !settings.ff_osd_config.i2c_protocol;
-
-        if (settings.ff_osd_config.i2c_protocol)
-        {
-            settings.ff_osd_config.cols = ff_osd_display.cols;
-            settings.ff_osd_config.rows = ff_osd_display.rows;
-        }
-        else
-            settings.ff_osd_config.rows = 2;
-
-        ff_osd_needs_i2c_init = true;
-        break;
-
-    case 2: // Rows - toggle 2/4
-        settings.ff_osd_config.rows = (settings.ff_osd_config.rows == 2) ? 4 : 2;
-
-        if (settings.ff_osd_config.rows * settings.ff_osd_config.cols > 80)
-            settings.ff_osd_config.cols = 20; // Adjust columns to max allowed for 4 rows
-
-        if (!settings.ff_osd_config.i2c_protocol)
-        {
-            ff_osd_display.rows = settings.ff_osd_config.rows;
-            ff_osd_display.cols = settings.ff_osd_config.cols;
-        }
-
-        break;
-
-    case 3: // Columns - adjust with tuning mode
-        if (direction > 0)
-        {
-            settings.ff_osd_config.cols = ff_osd_set_cols(settings.ff_osd_config.cols + 1);
-
-            if (settings.ff_osd_config.rows * settings.ff_osd_config.cols > 80)
-                settings.ff_osd_config.rows = 2;
-        }
-        else
-            settings.ff_osd_config.cols = ff_osd_set_cols(settings.ff_osd_config.cols - 1);
-
-        if (!settings.ff_osd_config.i2c_protocol)
-        {
-            ff_osd_display.rows = settings.ff_osd_config.rows;
-            ff_osd_display.cols = settings.ff_osd_config.cols;
-        }
-
-        break;
-
-    case 4: // H_POS - cycle 1-5
-        settings.ff_osd_config.h_position = ff_osd_set_h_position(settings.ff_osd_config.h_position + direction);
-        break;
-
-    case 5: // V_POS - toggle top/bottom
-        settings.ff_osd_config.v_position = !settings.ff_osd_config.v_position;
-        break;
-    }
-}
-#endif
-
-#ifdef MAIN_ITEM_HARDWARE
-void osd_adjust_hardware_parameter(uint8_t param_index, int8_t direction)
-{
-    switch (param_index)
-    {
-    case 0: // ROM BANK - adjust with tuning mode
-        if (direction > 0 && settings.hw_config.rom_bank < HW_ROM_BANK_MAX)
-            settings.hw_config.rom_bank++;
-        else if (direction < 0 && settings.hw_config.rom_bank > HW_ROM_BANK_MIN)
-            settings.hw_config.rom_bank--;
-
-        break;
-
-    case 2: // GOTEK DRIVE - adjust with tuning mode
-        if (direction > 0 && settings.hw_config.gotek_drive < HW_GOTEK_DRIVE_MAX)
-            settings.hw_config.gotek_drive++;
-        else if (direction < 0 && settings.hw_config.gotek_drive > HW_GOTEK_DRIVE_MIN)
-            settings.hw_config.gotek_drive--;
-
-        hw_set_gotek_drive(settings.hw_config.gotek_drive);
-        break;
-    }
-}
-#endif

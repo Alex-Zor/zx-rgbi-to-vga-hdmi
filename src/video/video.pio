@@ -1,69 +1,115 @@
-; ── RGB capture, self-clocked ───────────────────────────────────────
-; Samples 8 pins per pixel at internal PIO clock rate.
-; H-sync detected via JMP PIN — sub-synchronises on sync pulse edges.
-; `delay` instruction is patched at runtime with the capture delay.
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+; Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+;
+; ── Video capture, external clock 1:1 (divider = 1) ───────────────
+; Samples 8 pins synchronised to external CAP_F_PIN clock.
+; Optimized 5/6-instruction loop for high pixel clocks (14+ MHz).
+; Only 1 instruction after wait 1 before the next wait 0.
 
-.program pio_capture_0
+.program pio_capture_1_div1
+.define CAP_F_PIN 6                ; placeholder — patched at runtime
 .wrap_target
-l_pixel:
+l_ext1:
+PUBLIC wait_f_low_1:
+    wait    0 gpio, CAP_F_PIN      ; patched at runtime
 PUBLIC delay:
     nop                            ; patched at runtime: capture delay
-l_active:
-    in      pins, 8                ; sample pixel
+    in      pins, 8                ; sample pixel on F falling edge
     push    iffull block
-    nop     [8]
-    jmp     pin, l_active          ; continue while H-sync inactive
-l_sync:
-    in      pins, 8                ; keep sampling during sync
+PUBLIC wait_f_high_1:
+    wait    1 gpio, CAP_F_PIN      ; patched at runtime
+    jmp     pin, l_ext1            ; H-sync inactive — continue capture
+l_ext2:
+PUBLIC wait_f_low_2:
+    wait    0 gpio, CAP_F_PIN      ; patched at runtime
+    jmp     pin, l_ext1            ; H-sync ended — restart active capture
+    in      pins, 8                ; sample during sync
     push    iffull block
-    jmp     pin, l_pixel           ; H-sync ended — restart with delay
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     pin, l_pixel
-    jmp     l_sync                 ; still in sync — loop
+PUBLIC wait_f_high_2:
+    wait    1 gpio, CAP_F_PIN      ; patched at runtime
+    jmp     l_ext2                 ; still in sync — continue
 .wrap
 
 
-; ── RGB capture, external clock (active high) ─────────────────────
-; Samples 8 pins synchronised to external CAP_F_PIN clock.
-; Supports configurable clock divider (1–32 CAP_F_PIN edges per sample).
-; wait/set instructions are patched at runtime with actual pin/divider.
-; Two halves: active region (jmp pin → divider1) and sync region
-; (jmp pin → address 0 to re-check sync, then divider2 loop).
+; ── Video capture, dual-edge external clock (3.5 MHz -> 7 MHz) ───
+; Samples 8 pins on BOTH falling and rising edges of CAP_F_PIN.
 
-.program pio_capture_1
+.program pio_capture_1_ddr
 .define CAP_F_PIN 6                ; placeholder — patched at runtime
 .wrap_target
-PUBLIC delay:
-    nop                            ; patched at runtime: capture delay
-PUBLIC divider1:
-    set     x, 0                   ; patched at runtime: ext clock divider
+    nop
 l_ext1:
 PUBLIC wait_f_low_1:
-    wait    0 gpio, CAP_F_PIN          ; patched at runtime
+    wait    0 gpio, CAP_F_PIN      ; patched at runtime
+PUBLIC delay1:
+    nop                            ; patched at runtime: capture delay
     in      pins, 8                ; sample pixel on F falling edge
-PUBLIC wait_f_high_1:
-    wait    1 gpio, CAP_F_PIN          ; patched at runtime
-    jmp     x--, l_ext1            ; divider loop
     push    iffull block
-    jmp     pin, divider1          ; H-sync inactive — continue capture
-PUBLIC divider2:
-    set     x, 0                   ; patched at runtime: ext clock divider
+PUBLIC wait_f_high_1:
+    wait    1 gpio, CAP_F_PIN      ; patched at runtime
+PUBLIC delay2:
+    nop                            ; patched at runtime: capture delay
+    in      pins, 8                ; sample pixel on F rising edge
+    push    iffull block
+    jmp     pin, l_ext1            ; H-sync inactive — continue capture
 l_ext2:
 PUBLIC wait_f_low_2:
-    wait    0 gpio, CAP_F_PIN          ; patched at runtime
-    jmp     pin, 0                 ; H-sync ended — restart from delay
+    wait    0 gpio, CAP_F_PIN      ; patched at runtime
+    jmp     pin, 0                 ; H-sync ended — restart
     in      pins, 8                ; sample during sync
-PUBLIC wait_f_high_2:
-    wait    1 gpio, CAP_F_PIN          ; patched at runtime
-    jmp     x--, l_ext2            ; divider loop
     push    iffull block
-    jmp     divider2               ; still in sync — continue
+PUBLIC wait_f_high_2:
+    wait    1 gpio, CAP_F_PIN      ; patched at runtime
+    jmp     pin, 0                 ; H-sync ended — restart
+    in      pins, 8                ; sample during sync
+    push    iffull block
+    jmp     l_ext2                 ; still in sync — continue
+.wrap
+
+
+; ── Video capture, external clock 1:2 (divider = 2, 14 MHz -> 7 MHz) ───
+; Samples 8 pins once every 2 clock periods of CAP_F_PIN.
+
+.program pio_capture_1_div2
+.define CAP_F_PIN 6                ; placeholder — patched at runtime
+.wrap_target
+l_ext1:
+PUBLIC wait_f_low_1a:
+    wait    0 gpio, CAP_F_PIN      ; cycle 1 falling edge
+PUBLIC delay:
+    nop                            ; patched at runtime: capture delay
+    in      pins, 8                ; sample 1 pixel per 2 clocks
+    push    iffull block
+PUBLIC wait_f_high_1a:
+    wait    1 gpio, CAP_F_PIN      ; cycle 1 rising edge
+PUBLIC wait_f_low_1b:
+    wait    0 gpio, CAP_F_PIN      ; cycle 2 falling edge (skip)
+PUBLIC wait_f_high_1b:
+    wait    1 gpio, CAP_F_PIN      ; cycle 2 rising edge
+    jmp     pin, l_ext1            ; H-sync inactive — continue capture
+l_ext2:
+PUBLIC wait_f_low_2a:
+    wait    0 gpio, CAP_F_PIN      ; cycle 1 falling edge
+    jmp     pin, sync_exit         ; H-sync ended on edge A
+    in      pins, 8                ; sample during sync (1 per 2 clocks)
+    push    iffull block
+PUBLIC wait_f_high_2a:
+    wait    1 gpio, CAP_F_PIN      ; cycle 1 rising edge
+PUBLIC wait_f_low_2b:
+    wait    0 gpio, CAP_F_PIN      ; cycle 2 falling edge (skip)
+    jmp     pin, sync_exit         ; H-sync ended on edge B
+PUBLIC wait_f_high_2b:
+    wait    1 gpio, CAP_F_PIN      ; cycle 2 rising edge
+    jmp     l_ext2                 ; still in sync — continue
+sync_exit:
+PUBLIC phase_skip_a:
+    wait    1 gpio, CAP_F_PIN      ; patched at runtime: always wait for current F low pulse to end
+PUBLIC phase_skip_b:
+    nop                            ; patched: wait 0 gpio, CAP_F_PIN when delay >= 16
+PUBLIC phase_skip_c:
+    nop                            ; patched: wait 1 gpio, CAP_F_PIN when delay >= 16
+    jmp     l_ext1                 ; enter active capture locked to H-sync phase
 .wrap
 
 

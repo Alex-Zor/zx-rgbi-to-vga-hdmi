@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Based on zx-rgbi-to-vga-hdmi (osemenyuk-114 / AlexEkb4ever / tchv71).
+ * Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+ */
 #include "g_config.h"
 
 video_mode_t mode_640x480_60Hz = {
@@ -133,6 +138,25 @@ video_mode_t mode_1280x1024_60Hz_d4 = {
     .shY = 27,
 };
 
+video_mode_t mode_768x576_60Hz = {
+    .sys_freq = 252000,
+    .pixel_freq = 36000000.0,
+    .h_visible_area = 768,
+    .v_visible_area = 576,
+    .whole_line = 1000,
+    .whole_frame = 600,
+    .h_front_porch = 24,
+    .h_sync_pulse = 80,
+    .h_back_porch = 128,
+    .v_front_porch = 3,
+    .v_sync_pulse = 4,
+    .v_back_porch = 17,
+    .sync_polarity = 0b01000000, // -hsync +vsync (VESA CVT)
+    .div = 2,
+    .shX = 48,
+    .shY = 12,
+};
+
 video_mode_t *video_modes[VIDEO_MODE_MAX + 1] = {
     [MODE_640x480_60Hz] = &mode_640x480_60Hz,
     [MODE_720x576_50Hz] = &mode_720x576_50Hz,
@@ -141,6 +165,9 @@ video_mode_t *video_modes[VIDEO_MODE_MAX + 1] = {
     [MODE_1024x768_60Hz_d4] = &mode_1024x768_60Hz_d4,
     [MODE_1280x1024_60Hz_d3] = &mode_1280x1024_60Hz_d3,
     [MODE_1280x1024_60Hz_d4] = &mode_1280x1024_60Hz_d4,
+    [MODE_768x576_60Hz] = &mode_768x576_60Hz,
 };
 
-uint8_t g_v_buf[V_BUF_SZ * 3];
+uint8_t g_v_buf[V_BUF_SZ * 3] __attribute__((aligned(4)));
+volatile capture_mode_t active_capture_mode = CAP_MODE_RGBI;
+volatile capture_mode_t detected_capture_mode = CAP_MODE_RGBI;

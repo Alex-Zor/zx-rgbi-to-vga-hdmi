@@ -1,0 +1,56 @@
+ZX RGBI to VGA/HDMI Converter (RP2040 Zero Firmware)
+GNU General Public License v3.0 (GPL-3.0) Derivative Work Notice
+
+This repository is a modified derivative work distributed under the terms of
+the GNU General Public License version 3 (or, at your option, any later version).
+See the accompanying LICENSE file for the full license text.
+
+------------------------------------------------------------------------
+Upstream Projects & Original Attributions
+------------------------------------------------------------------------
+This software builds upon the following open-source projects:
+
+1. zx-rgbi-to-vga-hdmi by Oleksandr Semenyuk (osemenyuk-114)
+   https://github.com/osemenyuk-114/zx-rgbi-to-vga-hdmi
+   - Raspberry Pi Pico SDK / CMake port, OSD menu, VGA/DVI drivers,
+     serial configuration menu, and CRC-32 settings management.
+
+2. ZX_RGBI2VGA-HDMI by AlexEkb4ever
+   https://github.com/AlexEkb4ever/ZX_RGBI2VGA-HDMI/
+   - Original RP2040 RGBI-to-VGA/HDMI converter firmware and hardware designs.
+
+3. RGBI_TO_VGA by tchv71
+   https://github.com/tchv71/RGBI_TO_VGA
+   - Foundational RP2040 PIO RGBI capture and VGA output implementation.
+
+4. RGBtoHDMI by hoglet67
+   https://github.com/hoglet67/RGBtoHDMI
+   - Analog RGB to digital RGBI conversion hardware reference.
+
+------------------------------------------------------------------------
+Notice of Modifications (GNU GPL v3, Section 5(a))
+------------------------------------------------------------------------
+Modified by Alex-Zor (https://github.com/Alex-Zor), 2026.
+
+Summary of modifications in this derivative fork for RP2040 Zero:
+- Targeted build specifically for RP2040 Zero video conversion; removed
+  keyboard (PS/2, USB HID, CH446Q, EPM3256) and FlashFloppy/Gotek I2C
+  OSD modules to dedicate PIO/DMA/RAM resources to video capture & output.
+- Added Frame Blend mode (2-frame temporal averaging for Multicolor,
+  Gigascreen, and flicker effects: 64-color DAC quantization on VGA,
+  full blended TMDS palette on HDMI/DVI).
+- Added 14 MHz 512x192 Monochrome capture mode with ALLOW 512X192 menu toggle.
+- Added automatic pixel clock frequency detection:
+  * 14 MHz -> 512x192 Monochrome or 1:2 RGBI with H-sync-locked edge parity
+  * 7 MHz  -> 1:1 RGBI with full-pixel DELAY sweep (falling/rising edge)
+  * 3.5 MHz -> Dual-edge (DDR) RGBI capture sampling on both clock edges
+- Added experimental low-latency VGA Scandoubler (576p @ 50Hz genlock)
+  with interpolated line-0 timing and Scanlines support.
+- Added 768x576 @ 60Hz VGA output timing mode.
+- Updated capture defaults (Composite sync, zero pin inversion mask) and
+  kept all DMA ISRs SRAM-resident with QSPI divider safety (CLKDIV=4).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for
+more details.

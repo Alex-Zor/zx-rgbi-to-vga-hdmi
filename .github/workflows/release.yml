@@ -12,24 +12,13 @@ jobs:
       fail-fast: false
       matrix:
         board:
-          - 36LJU22
-          - 38LJE24
-          # - 38LJE24-PICO2
-          - 38LJU24
-          # - 38LJU24-PICO2
           - RP2040_ZERO
-          # - 11XGA24_1
-          # - 11XGA24_2
-          - LEO_V2
-          - LEO_V3
-          - LEO_V3_2040BT
-          # - 09LJV23
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract SDK versions from CMakeLists.txt
+      - name: Extract SDK version from CMakeLists.txt
         id: sdk_versions
         run: |
           SDK_VERSION=$(grep -oP 'set\(sdkVersion \K[^\)]+' CMakeLists.txt)
@@ -38,7 +27,7 @@ jobs:
       - name: Set up Pico SDK
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          sudo apt-get install -y -qq cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
           cd $HOME
           git clone --depth 1 https://github.com/raspberrypi/pico-sdk.git --branch ${{ steps.sdk_versions.outputs.sdk_version }}
           cd pico-sdk && git submodule update --init
@@ -54,15 +43,7 @@ jobs:
 
       - name: Build firmware
         run: |
-          BOARD_ENTRY="${{ matrix.board }}"
-          if [[ "$BOARD_ENTRY" == *-PICO2 ]]; then
-            BOARD_NAME="BOARD_${BOARD_ENTRY%-PICO2}"
-            USE_PICO2=ON
-          else
-            BOARD_NAME="BOARD_${BOARD_ENTRY}"
-            USE_PICO2=OFF
-          fi
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBOARD=${BOARD_NAME} -DUSE_PICO2=${USE_PICO2}
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel $(nproc)
 
       - name: Rename firmware for release
@@ -134,14 +115,10 @@ jobs:
             **Date:** ${{ github.event.head_commit.timestamp }}
             **Message:** ${{ github.event.head_commit.message }}
             
-            ### Board Variants
-            Each `.uf2` file is named `ZX_RGBI_TO_VGA_HDMI-<board>-<version>.uf2`.
-            Download the file matching your board revision.
-            
             ### Installation
-            1. Download the `.uf2` file for your board
-            2. Hold the BOOTSEL button on your Raspberry Pi Pico while connecting USB
-            3. Drag and drop the `.uf2` file onto the RPI-RP2 drive
+            1. Download `ZX_RGBI_TO_VGA_HDMI-RP2040_ZERO-<version>.uf2`
+            2. Hold the BOOTSEL button on your RP2040 Zero while connecting USB
+            3. Drag and drop the `.uf2` file onto the `RPI-RP2` drive
             
             To clone this version:
             ```bash

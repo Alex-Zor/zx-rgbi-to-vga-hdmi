@@ -10,11 +10,14 @@
 #define OSD_ROWS (OSD_HEIGHT / OSD_FONT_HEIGHT)
 #define OSD_TEXT_BUFFER_SIZE (OSD_COLUMNS * OSD_ROWS)
 
-#define OSD_COLOR_BACKGROUND 0x0 // Black
-#define OSD_COLOR_TEXT 0xB       // Bright cyan
-#define OSD_COLOR_DIMMED 0x3     // Cyan
+// RGBI 4-bit palette: bit3=I, bit2=R, bit1=G, bit0=B
+#define OSD_COLOR_BACKGROUND 0x7 // Gray
+#define OSD_COLOR_TEXT 0x0       // Black
+#define OSD_COLOR_TITLE 0x1      // Blue
+#define OSD_COLOR_INPUT 0xC      // Bright red
+#define OSD_COLOR_DIMMED 0xF     // Bright white
 #define OSD_COLOR_SELECTED 0xF   // Bright white
-#define OSD_COLOR_BORDER 0x7     // White
+#define OSD_COLOR_BORDER 0xD     // Bright purple/magenta
 
 // Long-hold threshold used by OSD activation and release blocker.
 #define OSD_HOLD_US 1000000u
