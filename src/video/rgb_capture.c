@@ -14,6 +14,7 @@
 #include "rgb_capture.h"
 #include "video.pio.h"
 #include "v_buf.h"
+#include "video_output.h"
 
 // Ring buffer configuration
 #define CAP_LINE_LENGTH 2048
@@ -30,6 +31,11 @@
 #define FREQ_DETECT_CONFIRM_COUNT 4
 
 extern settings_t settings;
+extern int16_t h_visible_area;
+extern int16_t h_margin;
+extern int16_t v_visible_area;
+extern int16_t v_margin;
+extern video_mode_t video_mode;
 
 static int dma_ch0;
 static int dma_ch1;
@@ -38,6 +44,8 @@ static const pio_program_t *program = &pio_capture_1_div1_program;
 
 static uint16_t h_sync_pulse_2;
 static uint16_t v_sync_pulse;
+static int16_t cap_blend_shX_comp = 0;
+static int16_t cap_blend_shY_comp = 0;
 static volatile uint8_t capture_sync_mask = (uint8_t)(1u << CAP_HS);
 
 volatile uint32_t frame_count = 0;
@@ -261,9 +269,9 @@ static inline void __attribute__((always_inline)) process_capture_rgbi(uint32_t 
   uint CS_idx = cap_CS_idx_s;
   uint8_t pix8 = cap_pix8_s;
 
-  const int shX = settings.shX;
+  const int shX = frame_blend_active ? (settings.shX + cap_blend_shX_comp) : settings.shX;
   const int cap_w = rgbi_buf_w;
-  const int shY = settings.shY;
+  const int shY = frame_blend_active ? (settings.shY + cap_blend_shY_comp) : settings.shY;
   const uint16_t buf_h = rgbi_buf_h;
   const uint16_t buf_stride = rgbi_buf_stride;
   const bool video_sync_mode = settings.video_sync_mode;
@@ -728,6 +736,37 @@ void start_capture()
   uint16_t freq_mhz = (active_capture_mode == CAP_MODE_MONO) ? 14 : 7;
   h_sync_pulse_2 = 3 * freq_mhz;
   v_sync_pulse = 16 * freq_mhz;
+
+  // Compensate output centering shift when frame_blend_active shrinks the capture buffer
+  // (h_margin / v_margin grow as rgbi_buf_w / rgbi_buf_h shrink relative to output mode).
+  {
+    video_mode_t vm = *(video_modes[get_effective_video_out_mode()]);
+    uint16_t full_h_pairs = (uint16_t)(vm.h_visible_area / (vm.div * 4)) * 2;
+    uint16_t base_target = (uint16_t)(7 * (ACTIVE_VIDEO_TIME / 2));
+
+    uint16_t pairs_norm = (V_BUF_W / 2 < base_target) ? (V_BUF_W / 2) : base_target;
+    int16_t h_marg_norm = (full_h_pairs - pairs_norm) / 2;
+    if (h_marg_norm < 0)
+      h_marg_norm = 0;
+
+    uint16_t pairs_blend = (V_BUF_BLEND_W / 2 < base_target) ? (V_BUF_BLEND_W / 2) : base_target;
+    int16_t h_marg_blend = (full_h_pairs - pairs_blend) / 2;
+    if (h_marg_blend < 0)
+      h_marg_blend = 0;
+
+    // Each pair = 2 captured pixels
+    cap_blend_shX_comp = (h_marg_blend - h_marg_norm) * 2;
+
+    int16_t v_marg_norm = ((int16_t)((vm.v_visible_area - V_BUF_H * vm.div) / (vm.div * 2) + 0.5)) * vm.div;
+    if (v_marg_norm < 0)
+      v_marg_norm = 0;
+
+    int16_t v_marg_blend = ((int16_t)((vm.v_visible_area - V_BUF_BLEND_H * vm.div) / (vm.div * 2) + 0.5)) * vm.div;
+    if (v_marg_blend < 0)
+      v_marg_blend = 0;
+
+    cap_blend_shY_comp = (v_marg_blend - v_marg_norm) / vm.div;
+  }
 
   uint8_t pin_inversion_mask = settings.pin_inversion_mask;
 

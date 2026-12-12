@@ -186,8 +186,11 @@ void osd_set_position()
         osd_mode.start_y = 0;
         break;
 
-    case 2: // Bottom
-        osd_mode.start_y = v_display_lines - osd_mode.height;
+    case 2: // Bottom (keep a small margin above bottom edge for display overscan)
+        if (v_display_lines > osd_mode.height + 6)
+            osd_mode.start_y = v_display_lines - osd_mode.height - 6;
+        else
+            osd_mode.start_y = (v_display_lines > osd_mode.height) ? (v_display_lines - osd_mode.height) : 0;
         break;
     }
 

@@ -42,6 +42,8 @@ osd_menu_state_t osd_menu_state = {
     .tuning_mode = false};
 
 osd_menu_nav_t osd_menu = {0};
+static bool osd_banner_active = false;
+static uint64_t osd_banner_start_us = 0;
 
 static void osd_menu_hide(void)
 {
@@ -105,6 +107,35 @@ void osd_menu_init()
     memset(&osd_menu_state, 0, sizeof(osd_menu_state));
     memset(&osd_menu, 0, sizeof(osd_menu));
     osd_menu.current_menu = MENU_TYPE_MAIN;
+    osd_banner_active = false;
+}
+
+void osd_show_status_banner(const char *msg)
+{
+    if (!osd_state.enabled || osd_state.menu_active || !msg)
+        return;
+
+    osd_font = osd_font_style_1;
+    osd_mode.x = 0;
+    osd_mode.y = 2; // Bottom
+    osd_mode.columns = 26;
+    osd_mode.rows = 3;
+    osd_mode.border_enabled = true;
+    osd_mode.full_width = false;
+    osd_mode.width = osd_mode.columns * OSD_FONT_WIDTH;
+    osd_mode.height = osd_mode.rows * OSD_FONT_HEIGHT;
+    osd_mode.buffer_size = osd_mode.width * osd_mode.height / 2;
+
+    osd_set_position();
+    osd_clear_text_buffer();
+    osd_show();
+    osd_text_print_centered(1, msg, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
+    osd_render_text_to_buffer();
+    osd_state.needs_redraw = false;
+    osd_state.text_updated = false;
+
+    osd_banner_active = true;
+    osd_banner_start_us = time_us_64();
 }
 
 void osd_menu_update()
@@ -112,9 +143,15 @@ void osd_menu_update()
     if (!osd_state.enabled)
         return;
 
-    // If menu is not active, only check for activation buttons
+    // If menu is not active, check banner timeout and activation buttons
     if (!osd_state.menu_active)
     {
+        if (osd_banner_active && (time_us_64() - osd_banner_start_us) >= OSD_BANNER_TIMEOUT_US)
+        {
+            osd_banner_active = false;
+            osd_hide();
+        }
+
         osd_buttons_update();
 
         if (osd_buttons_apply_release_block())
@@ -124,12 +161,13 @@ void osd_menu_update()
 
         if (open_menu)
         {
+            osd_banner_active = false;
             osd_state.menu_active = true;
             osd_font = osd_font_style_1;
             osd_mode.x = 0;
             osd_mode.y = 0;
-            osd_mode.columns = 30;
-            osd_mode.rows = 15;
+            osd_mode.columns = OSD_COLUMNS;
+            osd_mode.rows = OSD_ROWS;
             osd_mode.border_enabled = true;
             osd_mode.full_width = false;
             osd_mode.width = osd_mode.columns * OSD_FONT_WIDTH;
@@ -177,7 +215,7 @@ void osd_menu_update()
         else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
             max_items = 5; // Output menu: 0-5 (6 items: mode, scanlines, scandoubler, buffering, frame blend, back)
         else if (osd_menu.current_menu == MENU_TYPE_CAPTURE)
-            max_items = 3; // Capture menu: 0-3 (4 items: sync, allow 512x192, inversion, back)
+            max_items = 3; // Capture menu: 0-3 (4 items: sync, 512x192, inversion, back)
         else if (osd_menu.current_menu == MENU_TYPE_IMAGE_ADJUST)
             max_items = 4; // Image adjust menu: 0-4 (5 items: H-POS, V-POS, DELAY, RESET, BACK)
         else if (osd_menu.current_menu == MENU_TYPE_MASK)
@@ -366,7 +404,7 @@ void osd_menu_update()
             }
             else if (osd_menu.current_menu == MENU_TYPE_CAPTURE)
             {                                // Capture submenu selection
-                uint8_t back_item_index = 3; // 4 items: SYNC, ALLOW 512X192, INVERSION, BACK
+                uint8_t back_item_index = 3; // 4 items: SYNC, 512X192, INVERSION, BACK
 
                 if (osd_menu_state.selected_item == back_item_index)
                 { // Back to Main
@@ -382,7 +420,7 @@ void osd_menu_update()
                     menu_changed = true;
                 }
                 else if (osd_menu_state.selected_item == 1)
-                { // Allow 512x192 (14M MONO vs 14M/2 RGBI) toggle
+                { // 512x192 (14M MONO vs 14M/2 RGBI) toggle
                     volatile uint8_t *raw_allow = (volatile uint8_t *)&settings.allow_512x192;
                     uint8_t next_allow = (*raw_allow == 0) ? 1 : 0;
                     *raw_allow = next_allow;
@@ -544,10 +582,10 @@ static void render_output_menu()
         "640X480@60",
         "768X576@60",
         "800X600@60",
-        "1024X768@60 DIV3",
-        "1024X768@60 DIV4",
-        "1280X1024@60 DIV3",
-        "1280X1024@60 DIV4",
+        "1024X768@60  D3",
+        "1024X768@60  D4",
+        "1280X1024@60 D3",
+        "1280X1024@60 D4",
     };
     const char *current_mode_name = "UNKNOWN";
     bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
@@ -612,7 +650,7 @@ static void render_output_menu()
                     current_mode_name = mode_names_vga[6];
             }
 
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-9s %s", "MODE", current_mode_name);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-6s %s", "MODE", current_mode_name);
         }
         else if (i == 1)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANLINES", settings.scanlines_mode ? "ON" : "OFF");
@@ -644,7 +682,7 @@ static void render_capture_menu()
         if (i == 0)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "SYNC", settings.video_sync_mode ? "SEPARATE" : "COMPOSITE");
         else if (i == 1)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "ALLOW 512X192", settings.allow_512x192 ? "ON" : "OFF");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "512x192", settings.allow_512x192 ? "ALLOW" : "DENY");
         else if (i == 2)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "INVERSION", ">");
         else if (i == 3)
@@ -724,6 +762,7 @@ static void render_about_menu()
     osd_text_printf(OSD_MENU_START_ROW + 1, 2, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0, "BOARD     %s", HW_VERSION);
 
     osd_text_print_centered(OSD_MENU_START_ROW + 3, GIT_REPO_URL_1, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
+	osd_text_print_centered(OSD_MENU_START_ROW + 4, GIT_REPO_URL_2, OSD_COLOR_TEXT, OSD_COLOR_BACKGROUND, 0);
 
     uint8_t fg_color, bg_color;
     menu_item_colors(osd_menu_state.selected_item == 0, false, OSD_COLOR_TEXT, &fg_color, &bg_color);
@@ -758,9 +797,8 @@ void osd_update_text_buffer()
     osd_clear_text_buffer();
 
     // Draw header
-    const char *title = settings.video_out_type == VGA ? "ZX RGBI TO VGA CONVERTER" : "ZX RGBI TO HDMI CONVERTER";
+    const char *title = settings.video_out_type == VGA ? " ZX RGBI TO VGA " : " ZX RGBI TO HDMI ";
 
-    osd_text_print_centered(OSD_TITLE_ROW, title, OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
     osd_text_print_centered(OSD_SUBTITLE_ROW, "SETUP MENU", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
     // Render menu based on current menu type
@@ -789,6 +827,16 @@ void osd_update_text_buffer()
     case MENU_TYPE_ABOUT:
         render_about_menu();
         break;
+    }
+
+    // Draw top title over top border
+    for (uint8_t col = 1; col < osd_mode.columns - 1; col++)
+        osd_text_set_char(OSD_TITLE_ROW, col, OSD_CHAR_BORDER_HT, OSD_COLOR_BORDER, OSD_COLOR_BACKGROUND);
+    {
+        uint8_t title_len = (uint8_t)strlen(title);
+        uint8_t start_col = (osd_mode.columns - title_len) / 2;
+        for (uint8_t i = 0; i < title_len; i++)
+            osd_text_set_char(OSD_TITLE_ROW, start_col + i, (uint8_t)title[i], OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND);
     }
 
     render_bottom_input_status();

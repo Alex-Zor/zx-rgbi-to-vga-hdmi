@@ -19,6 +19,7 @@ A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spec
 
 ### Frame Blend (Anti-Flicker for Multicolor / Gigascreen)
 - **Frame Blend Mode (`FRAME BLEND`)**: Temporal 2-frame averaging designed to eliminate flicker on rapidly alternating frames such as **Multicolor**, **Gigascreen**, and similar ZX Spectrum video effects.
+  - **Quick toggle**: Press the onboard **BOOT button** to instantly switch frame blend on/off without opening the OSD menu.
   - **VGA limitation**: Limited to **64 colors** due to the 2-bit-per-channel resistor DAC (4 intensity levels per R/G/B channel).
   - **HDMI/DVI**: Renders the **full blended palette without the 64-color DAC limitation**, encoding all unique 2-frame RGBI combinations directly via TMDS.
 
@@ -35,6 +36,13 @@ A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spec
 - **On-Screen Display (OSD) Menu**: 3-button local interface (`UP`, `DOWN`, `SEL`) overlaid directly on the video output with live status bar showing the active capture mode.
 - **USB Serial Terminal Menu**: Headless text-based configuration interface over USB CDC.
 - **CRC-32 Protected Flash Storage**: All video, sync, shift, delay, and inversion settings are validated by CRC-32 and stored in flash memory.
+
+---
+
+## Version 0.2 — Changelog
+
+- **Quick Frame Blend Toggle**: Added instant frame blend mode on/off switching via the onboard **BOOT button**, no need to open the OSD menu.
+- Various bugfixes and stability improvements.
 
 ---
 

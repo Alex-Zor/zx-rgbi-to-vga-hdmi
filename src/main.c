@@ -6,6 +6,9 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pico/stdio_usb.h"
+#include "hardware/structs/ioqspi.h"
+#include "hardware/structs/sio.h"
+#include "hardware/sync.h"
 #include "hardware/vreg.h"
 
 #include "g_config.h"
@@ -15,6 +18,7 @@
 #include "v_buf.h"
 #include "video_output.h"
 #include "osd.h"
+#include "osd_menu.h"
 #include "serial_menu.h"
 
 settings_t settings;
@@ -26,6 +30,92 @@ volatile bool core1_inactive = false;
 
 volatile bool restart_capture = false;
 volatile bool capture_active = false;
+
+static bool __no_inline_not_in_flash_func(read_bootsel_raw)(void)
+{
+  const uint cs_pin_index = 1;
+  uint32_t flags = save_and_disable_interrupts();
+
+  // Disable QSPI SS output drive briefly so BOOTSEL pull-down can be sampled from SRAM
+  hw_write_masked(&ioqspi_hw->io[cs_pin_index].ctrl,
+                  IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_VALUE_DISABLE << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                  IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+
+  for (uint32_t i = 0; i < 256; ++i)
+    __asm volatile("nop");
+
+  bool pressed = !(sio_hw->gpio_hi_in & (1u << cs_pin_index));
+
+  hw_write_masked(&ioqspi_hw->io[cs_pin_index].ctrl,
+                  IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_VALUE_NORMAL << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                  IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+
+  restore_interrupts_from_disabled(flags);
+  return pressed;
+}
+
+static bool read_bootsel_button(void)
+{
+  stop_core1 = true;
+  __dmb();
+
+  while (!core1_inactive)
+    tight_loop_contents();
+
+  bool pressed = read_bootsel_raw();
+
+  stop_core1 = false;
+  core1_inactive = false;
+  __dmb();
+
+  return pressed;
+}
+
+static void handle_bootsel_button(void)
+{
+  static uint32_t last_poll_ms = 0;
+  static uint32_t last_toggle_ms = 0;
+  static bool prev_pressed = false;
+
+  uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+  if ((now_ms - last_poll_ms) < 25u)
+    return;
+  last_poll_ms = now_ms;
+
+  bool pressed = read_bootsel_button();
+  if (pressed && !prev_pressed && (now_ms - last_toggle_ms) >= 150u)
+  {
+    last_toggle_ms = now_ms;
+
+    if (!scandoubler_active && active_capture_mode != CAP_MODE_MONO)
+    {
+      volatile uint8_t *raw_fb = (volatile uint8_t *)&settings.frame_blend;
+      uint8_t next_fb = (*raw_fb == 0) ? 1 : 0;
+      *raw_fb = next_fb;
+      apply_frame_blend_mode(next_fb != 0);
+      if (!capture_active)
+        draw_no_signal(*(video_modes[get_effective_video_out_mode()]));
+    }
+
+    if (osd_state.menu_active)
+    {
+      osd_state.needs_redraw = true;
+    }
+    else
+    {
+      const char *msg;
+      if (scandoubler_active)
+        msg = "BLEND N/A (SCANDOUBLER)";
+      else if (active_capture_mode == CAP_MODE_MONO)
+        msg = "BLEND N/A (14M MONO)";
+      else
+        msg = frame_blend_active ? "FRAME BLEND: ON" : "FRAME BLEND: OFF";
+      osd_show_status_banner(msg);
+    }
+  }
+
+  prev_pressed = pressed;
+}
 
 void setup()
 {
@@ -101,6 +191,7 @@ void loop()
   }
 
   osd_update();
+  handle_bootsel_button();
 
   if (!osd_state.visible)
     handle_serial_menu();
@@ -118,8 +209,8 @@ void __not_in_flash_func(loop1())
 {
   uint32_t frame_count_tmp1 = frame_count;
 
-  for (int i = 0; i < 20 && !stop_core1 && !restart_capture; i++)
-    sleep_ms(5);
+  for (int i = 0; i < 100 && !stop_core1 && !restart_capture; i++)
+    sleep_ms(1);
 
   if (restart_capture)
   {

@@ -70,7 +70,7 @@ FRAME BLEND  ON/OFF          - 2-frame blend for Multicolor/Gigascreen (RGBI onl
 
 ```text
 SYNC          COMPOSITE/SEPARATE - Composite CSYNC on SSI or separate HS+VS
-ALLOW 512X192 ON/OFF             - At 14 MHz clock: ON = 512x192 Mono, OFF = 14M/2 RGBI
+512x192 ALLOW/DENY               - At 14 MHz clock: ALLOW = 512x192 Mono, DENY = 14M/2 RGBI
 INVERSION     >                  - Per-pin input inversion mask submenu
 < BACK TO MAIN
 ```

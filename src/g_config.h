@@ -14,10 +14,11 @@
 #include "pico.h"
 #include "pico/time.h"
 
-#define FW_VER "0.1"
+#define FW_VER "0.2"
 #define FW_VERSION FW_VER
 #define HW_VERSION "RP2040 Zero"
-#define GIT_REPO_URL_1 "https://github.com/Alex-Zor"
+#define GIT_REPO_URL_1 "github.com/Alex-Zor/"
+#define GIT_REPO_URL_2 "zx-rgbi-to-vga-hdmi"
 
 #define VIDEO_OUTPUT_AUTO_DETECT
 #define WS2812_LED_ENABLE

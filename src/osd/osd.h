@@ -1,8 +1,8 @@
 #pragma once
 
 // OSD dimensions
-#define OSD_WIDTH 240
-#define OSD_HEIGHT 120
+#define OSD_WIDTH 208
+#define OSD_HEIGHT 112
 #define OSD_BUFFER_SIZE (OSD_WIDTH * OSD_HEIGHT / 2)
 #define OSD_FONT_WIDTH 8
 #define OSD_FONT_HEIGHT 8

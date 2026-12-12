@@ -1,12 +1,13 @@
 #pragma once
 
 // OSD Menu-specific definitions
-#define OSD_MENU_TIMEOUT_US 10000000 // 10 seconds
+#define OSD_MENU_TIMEOUT_US 10000000  // 10 seconds
+#define OSD_BANNER_TIMEOUT_US 5000000 // 5 seconds
 
 // Menu layout constants
-#define OSD_TITLE_ROW 1
-#define OSD_SUBTITLE_ROW 3
-#define OSD_MENU_START_ROW 5
+#define OSD_TITLE_ROW 0
+#define OSD_SUBTITLE_ROW 2
+#define OSD_MENU_START_ROW 4
 
 #define MENU_TYPE_MAIN 0
 #define MENU_TYPE_OUTPUT 1
@@ -38,6 +39,7 @@ extern osd_menu_state_t osd_menu_state;
 void osd_menu_init();
 void osd_menu_update();
 void osd_menu_toggle();
+void osd_show_status_banner(const char *msg);
 
 void osd_update_text_buffer(); // Update text buffer based on current menu state
 
