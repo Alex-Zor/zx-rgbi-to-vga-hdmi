@@ -262,6 +262,18 @@ static inline void __attribute__((always_inline)) update_capture_mode_detection(
   }
 }
 
+// blank the unwritten tail of the line when the input line ends before the capture window is full,
+// otherwise stale buffer data is shown at the right edge
+static inline void __attribute__((always_inline)) capture_clear_line_tail(uint8_t *cap_buf8, int y, uint16_t buf_h, uint16_t buf_stride)
+{
+  if (cap_buf && (unsigned)y < buf_h)
+  {
+    uint8_t *line_end = &cap_buf[(y + 1) * buf_stride];
+    while (cap_buf8 < line_end)
+      *cap_buf8++ = 0;
+  }
+}
+
 static inline void __attribute__((always_inline)) process_capture_rgbi(uint32_t cur_buf_idx)
 {
   int x = cap_x_s;
@@ -334,6 +346,9 @@ static inline void __attribute__((always_inline)) process_capture_rgbi(uint32_t 
     else if (!video_sync_mode && (w & 0x10101010u) == 0)
     {
       // Fast path: all 4 samples are inside composite sync pulse (H_SYNC or V_SYNC)
+      if (CS_idx == 0)
+        capture_clear_line_tail(cap_buf8, y, buf_h, buf_stride);
+
       x = -shX - 1;
 
       if (CS_idx <= h_sync_pulse_2 && (CS_idx + 4) > h_sync_pulse_2)
@@ -369,6 +384,9 @@ static inline void __attribute__((always_inline)) process_capture_rgbi(uint32_t 
     else if (video_sync_mode && (w & 0x30303030u) == 0x20202020u)
     {
       // Fast path: separate H_SYNC pulse (HS == 0, VS == 1 for all 4 samples)
+      if (CS_idx == 0)
+        capture_clear_line_tail(cap_buf8, y, buf_h, buf_stride);
+
       x = -shX - 1;
 
       if (CS_idx <= h_sync_pulse_2 && (CS_idx + 4) > h_sync_pulse_2)
@@ -432,6 +450,9 @@ static inline void __attribute__((always_inline)) process_capture_rgbi(uint32_t 
       }
 
       // Active sync pulse (H_SYNC or V_SYNC).
+      if (CS_idx == 0)
+        capture_clear_line_tail(cap_buf8, y, buf_h, buf_stride);
+
       if (CS_idx == h_sync_pulse_2)
       {
         y++;
