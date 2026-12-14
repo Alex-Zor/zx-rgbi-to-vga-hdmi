@@ -64,6 +64,16 @@ static uint16_t palette[256];
 static uint8_t vga_blend_lut[256];
 static uint32_t mono_vga_lut[16];
 
+// scandoubler genlock statistics since the last output start
+volatile uint32_t scandoubler_stat_frames = 0;  // frames with fine phase correction
+volatile uint32_t scandoubler_stat_shorter = 0; // frames shortened by one line
+volatile uint32_t scandoubler_stat_longer = 0;  // frames lengthened by one line
+volatile uint32_t scandoubler_stat_relocks = 0; // coarse corrections (phase error > 512 us)
+volatile int32_t scandoubler_stat_err_us = 0;   // last phase error
+volatile int32_t scandoubler_stat_err_min_us = 0;
+volatile int32_t scandoubler_stat_err_max_us = 0;
+volatile uint32_t scandoubler_stat_period_us = 0;   // last input frame period
+volatile int32_t scandoubler_stat_target_lines = 0; // nominal output frame length
 volatile int32_t scandoubler_clock_trim = 0;        // pixel clock trim in 1/256 divider steps (> 0 slower)
 
 static inline uint32_t *__attribute__((always_inline)) render_mono_vga_bytes(uint32_t *line_buf32, const uint8_t *scr_line, int byte_count)
@@ -221,16 +231,32 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
     if (next_total > 664)
       next_total = 664;
     vga_whole_frame = (uint16_t)next_total;
+    scandoubler_stat_relocks++;
   }
   else
   {
+    scandoubler_stat_frames++;
+    scandoubler_stat_err_us = err_us;
+    if (scandoubler_stat_frames == 1 || err_us < scandoubler_stat_err_min_us)
+      scandoubler_stat_err_min_us = err_us;
+    if (scandoubler_stat_frames == 1 || err_us > scandoubler_stat_err_max_us)
+      scandoubler_stat_err_max_us = err_us;
+    scandoubler_stat_period_us = period_us;
+    scandoubler_stat_target_lines = scandoubler_target_lines;
+
     // pixel clock is not changed frame by frame (no jitter): the steady drift is removed by the constant
     // clock trim, the remaining phase error is absorbed by one-line steps of the frame length
     int32_t next_total = scandoubler_target_lines;
     if (err_us > 32)
+    {
       next_total--;
+      scandoubler_stat_shorter++;
+    }
     else if (err_us < -32)
+    {
       next_total++;
+      scandoubler_stat_longer++;
+    }
     vga_whole_frame = (uint16_t)next_total;
 
     vga_scandoubler_clock_trim_step(next_total - scandoubler_target_lines);
@@ -580,6 +606,15 @@ void start_vga()
 
   vga_whole_frame = video_mode.whole_frame;
   scandoubler_target_lines = video_mode.whole_frame;
+  scandoubler_stat_frames = 0;
+  scandoubler_stat_shorter = 0;
+  scandoubler_stat_longer = 0;
+  scandoubler_stat_relocks = 0;
+  scandoubler_stat_err_us = 0;
+  scandoubler_stat_err_min_us = 0;
+  scandoubler_stat_err_max_us = 0;
+  scandoubler_stat_period_us = 0;
+  scandoubler_stat_target_lines = 0;
   scandoubler_clock_trim = 0;
   scandoubler_trim_frames = 0;
   scandoubler_trim_steps = 0;

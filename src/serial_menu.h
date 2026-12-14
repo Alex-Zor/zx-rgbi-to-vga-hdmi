@@ -22,6 +22,7 @@ void print_capture_delay();
 void print_x_offset();
 void print_y_offset();
 void print_scandoubler_timing();
+void print_scandoubler_stats();
 void print_dividers();
 void print_settings();
 

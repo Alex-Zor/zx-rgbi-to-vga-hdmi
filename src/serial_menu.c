@@ -14,6 +14,7 @@
 #include "settings.h"
 #include "v_buf.h"
 #include "video_output.h"
+#include "vga.h"
 
 #ifdef SERIAL_MENU_ENABLE // Compile serial menu code only if enabled in the configuration
 
@@ -169,7 +170,8 @@ void print_scandoubler_timing_menu()
     printf("  n   toggle H sync polarity\n");
     printf("  m   toggle V sync polarity\n");
     printf("  f   change genlock lines position\n");
-    printf("  d   reset to defaults\n\n");
+    printf("  d   reset to defaults\n");
+    printf("  c   show genlock statistics\n\n");
 
     printf("  p   show configuration\n");
     printf("  h   show help (this menu)\n");
@@ -346,6 +348,29 @@ void print_scandoubler_timing()
     // where the frame length changes of the genlock go (genlock_pos_t order)
     static const char *genlock_pos_names[] = {"V front porch", "V sync", "V back porch", "first active line", "last active line"};
     printf("  Scandoubler genlock lines ... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
+}
+
+void print_scandoubler_stats()
+{
+    // phase error in output pixels: 27 px per us; one frame length step = one 864-pixel line
+    // drift > 0: output frame is longer than the input frame (corrected by shorter frames)
+    uint32_t frames = scandoubler_stat_frames;
+    int32_t steps = (int32_t)scandoubler_stat_shorter - (int32_t)scandoubler_stat_longer;
+
+    printf("  Genlock frames .............. %lu\n", (unsigned long)frames);
+    printf("  Shorter / longer frames ..... %lu / %lu\n", (unsigned long)scandoubler_stat_shorter, (unsigned long)scandoubler_stat_longer);
+    printf("  Relocks ..................... %lu\n", (unsigned long)scandoubler_stat_relocks);
+    printf("  Phase error ................. %ld px (%ld us)\n", (long)scandoubler_stat_err_us * 27, (long)scandoubler_stat_err_us);
+    printf("  Phase error min / max ....... %ld / %ld px\n", (long)scandoubler_stat_err_min_us * 27, (long)scandoubler_stat_err_max_us * 27);
+
+    // input frame in output lines (32 us each): the fraction is the per-frame drift taken by line steps
+    uint32_t period_us = scandoubler_stat_period_us;
+    printf("  Input frame ................. %lu us (%lu.%02lu lines)\n", (unsigned long)period_us, (unsigned long)(period_us / 32), (unsigned long)((period_us % 32) * 100 / 32));
+    printf("  Nominal frame ............... %ld lines\n", (long)scandoubler_stat_target_lines);
+    printf("  Pixel clock trim ............ %+ld/256\n", (long)scandoubler_clock_trim);
+
+    if (frames)
+        printf("  Drift per 100 frames ........ %ld px\n", (long)((int64_t)steps * 86400 / frames));
 }
 
 void print_dividers()
@@ -804,6 +829,10 @@ void handle_serial_menu()
                 {
                 case 'p':
                     print_scandoubler_timing();
+                    break;
+
+                case 'c':
+                    print_scandoubler_stats();
                     break;
 
                 case 'h':
