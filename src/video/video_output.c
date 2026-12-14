@@ -90,6 +90,16 @@ void set_video_mode_params(video_mode_t v_mode)
 {
   video_mode = v_mode;
 
+  // VGA scandoubler sync timing (working copy only, line and frame length unchanged)
+  if (scandoubler_active)
+  {
+    video_mode.h_front_porch = settings.scandoubler_h_front_porch;
+    video_mode.h_sync_pulse = settings.scandoubler_h_sync_pulse;
+    video_mode.v_front_porch = settings.scandoubler_v_front_porch;
+    video_mode.v_sync_pulse = settings.scandoubler_v_sync_pulse;
+    video_mode.sync_polarity = settings.scandoubler_sync_polarity;
+  }
+
   if (active_capture_mode == CAP_MODE_MONO)
   {
     uint8_t h_div = (video_mode.h_visible_area >= 1024) ? 2 : 1;
