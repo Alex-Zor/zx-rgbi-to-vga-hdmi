@@ -569,7 +569,7 @@ void print_scandoubler_timing()
     printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
 
     // where the frame length changes of the genlock go (genlock_pos_t order)
-    static const char *genlock_pos_names[] = {"V front porch", "V sync", "V back porch", "first active line", "last active line"};
+    static const char *genlock_pos_names[] = {"V front porch", "V sync", "last active line"};
     printf("  Scandoubler genlock lines ... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
 }
 

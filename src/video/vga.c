@@ -286,16 +286,6 @@ static inline void __attribute__((always_inline)) vga_genlock_frame_setup(void)
     rem_line = v_sync_start + video_mode.v_sync_pulse - removed;
     break;
 
-  case GENLOCK_V_BACK_PORCH:
-    ins_line = scandoubler_target_lines - 1;
-    rem_line = scandoubler_target_lines - removed;
-    break;
-
-  case GENLOCK_FIRST_ACTIVE_LINE:
-    ins_line = 0;
-    rem_line = 0;
-    break;
-
   case GENLOCK_LAST_ACTIVE_LINE:
     ins_line = video_mode.v_visible_area - 1;
     rem_line = video_mode.v_visible_area - removed;

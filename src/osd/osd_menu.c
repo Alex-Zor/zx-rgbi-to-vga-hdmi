@@ -597,8 +597,6 @@ static void render_output_menu()
     const char *genlock_pos_names[] = {
         "V FRONT",
         "V SYNC",
-        "V BACK",
-        "FIRST LINE",
         "LAST LINE",
     };
     const char *current_mode_name = "UNKNOWN";
