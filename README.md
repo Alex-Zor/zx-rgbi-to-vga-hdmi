@@ -43,6 +43,10 @@ A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spec
 
 - **Quick Frame Blend Toggle**: Added instant frame blend mode on/off switching via the onboard **BOOT button**, no need to open the OSD menu.
 - Various bugfixes and stability improvements.
+- **14 December 2026 New (by HRDY)**
+- Improved Scandoubler — enhanced stability and video output quality.
+- Add Web Interface — added new configuration options for easier parameter tuning.
+- Other Improvements — minor bug fixes and code optimizations.
 
 ---
 
