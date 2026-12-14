@@ -35,10 +35,233 @@ uint32_t string_to_int(const char *value)
     return (value == end) ? 0 : (uint32_t)val;
 }
 
+// Machine protocol for host tools (e.g. a Web Serial page), one line per command, ended with '\n':
+//   $get                 settings and status as key=value lines
+//   $set <key> <value>   change a setting the way the menu keys do
+//   $save                save settings to flash
+// The reply ends with a "$ok" or "$err" line. Commands are accepted in and out of the menu.
+static void print_serial_command_values()
+{
+    bool is_mono = (active_capture_mode == CAP_MODE_MONO);
+
+    printf("fw=%s\n", FW_VERSION);
+    printf("out_type=%d\n", settings.video_out_type);
+    printf("mode=%d\n", settings.video_out_mode);
+    printf("scanlines=%d\n", settings.scanlines_mode ? 1 : 0);
+    printf("buffering=%d\n", settings.buffering_mode ? 1 : 0);
+    printf("scandoubler=%d\n", settings.scandoubler_mode ? 1 : 0);
+    printf("frame_blend=%d\n", settings.frame_blend ? 1 : 0);
+    printf("sync_mode=%d\n", settings.video_sync_mode ? 1 : 0);
+    printf("allow_512x192=%d\n", settings.allow_512x192 ? 1 : 0);
+    printf("pin_inv=%d\n", settings.pin_inversion_mask);
+    printf("delay=%d\n", is_mono ? settings.delay_mono : settings.delay);
+    printf("x_offset=%d\n", is_mono ? shX_MONO_MAX - settings.shX_mono : shX_MAX - settings.shX);
+    printf("x_offset_max=%d\n", is_mono ? shX_MONO_MAX : shX_MAX);
+    printf("y_offset=%d\n", is_mono ? settings.shY_mono : settings.shY);
+    printf("y_offset_max=%d\n", is_mono ? shY_MONO_MAX : shY_MAX);
+    printf("sd_h_front_porch=%d\n", settings.scandoubler_h_front_porch);
+    printf("sd_h_sync=%d\n", settings.scandoubler_h_sync_pulse);
+    printf("sd_h_negative=%d\n", (settings.scandoubler_sync_polarity & 0b01000000) ? 1 : 0);
+    printf("sd_v_front_porch=%d\n", settings.scandoubler_v_front_porch);
+    printf("sd_v_sync=%d\n", settings.scandoubler_v_sync_pulse);
+    printf("sd_v_negative=%d\n", (settings.scandoubler_sync_polarity & 0b10000000) ? 1 : 0);
+    printf("sd_genlock_pos=%d\n", settings.scandoubler_genlock_pos);
+    printf("cap_mode=%d\n", active_capture_mode);
+    printf("cap_freq=%lu\n", (unsigned long)measured_capture_freq_hz);
+    printf("gl_frames=%lu\n", (unsigned long)scandoubler_stat_frames);
+    printf("gl_shorter=%lu\n", (unsigned long)scandoubler_stat_shorter);
+    printf("gl_longer=%lu\n", (unsigned long)scandoubler_stat_longer);
+    printf("gl_relocks=%lu\n", (unsigned long)scandoubler_stat_relocks);
+    printf("gl_err_us=%ld\n", (long)scandoubler_stat_err_us);
+    printf("gl_err_min_us=%ld\n", (long)scandoubler_stat_err_min_us);
+    printf("gl_err_max_us=%ld\n", (long)scandoubler_stat_err_max_us);
+    printf("gl_period_us=%lu\n", (unsigned long)scandoubler_stat_period_us);
+    printf("gl_target_lines=%ld\n", (long)scandoubler_stat_target_lines);
+    printf("gl_trim=%ld\n", (long)scandoubler_clock_trim);
+}
+
+static bool set_scandoubler_timing_value(const char *key, long value)
+{
+    settings_t sd = settings;
+
+    if (value < 0 || value > 255)
+        return false;
+
+    if (strcmp(key, "sd_h_front_porch") == 0)
+        sd.scandoubler_h_front_porch = value;
+    else if (strcmp(key, "sd_h_sync") == 0)
+        sd.scandoubler_h_sync_pulse = value;
+    else if (strcmp(key, "sd_h_negative") == 0 && value <= 1)
+        sd.scandoubler_sync_polarity = (sd.scandoubler_sync_polarity & ~0b01000000) | (value << 6);
+    else if (strcmp(key, "sd_v_front_porch") == 0)
+        sd.scandoubler_v_front_porch = value;
+    else if (strcmp(key, "sd_v_sync") == 0)
+        sd.scandoubler_v_sync_pulse = value;
+    else if (strcmp(key, "sd_v_negative") == 0 && value <= 1)
+        sd.scandoubler_sync_polarity = (sd.scandoubler_sync_polarity & ~0b10000000) | (value << 7);
+    else if (strcmp(key, "sd_genlock_pos") == 0 && value <= SCANDOUBLER_GENLOCK_POS_MAX)
+    { // read by the output every frame, no restart
+        settings.scandoubler_genlock_pos = value;
+        return true;
+    }
+    else
+        return false;
+
+    // same limits as the menu keys (horizontal values in steps of 2)
+    if (sd.scandoubler_h_front_porch < SCANDOUBLER_H_FRONT_PORCH_MIN || sd.scandoubler_h_front_porch > SCANDOUBLER_H_FRONT_PORCH_MAX ||
+        sd.scandoubler_h_sync_pulse < SCANDOUBLER_H_SYNC_PULSE_MIN || sd.scandoubler_h_sync_pulse > SCANDOUBLER_H_SYNC_PULSE_MAX ||
+        sd.scandoubler_h_front_porch + sd.scandoubler_h_sync_pulse > SCANDOUBLER_H_PORCH_SYNC_MAX ||
+        (sd.scandoubler_h_front_porch & 1) || (sd.scandoubler_h_sync_pulse & 1) ||
+        sd.scandoubler_v_front_porch < SCANDOUBLER_V_FRONT_PORCH_MIN || sd.scandoubler_v_front_porch > SCANDOUBLER_V_FRONT_PORCH_MAX ||
+        sd.scandoubler_v_sync_pulse < SCANDOUBLER_V_SYNC_PULSE_MIN || sd.scandoubler_v_sync_pulse > SCANDOUBLER_V_SYNC_PULSE_MAX ||
+        sd.scandoubler_v_front_porch + sd.scandoubler_v_sync_pulse > SCANDOUBLER_V_PORCH_SYNC_MAX)
+        return false;
+
+    settings.scandoubler_h_front_porch = sd.scandoubler_h_front_porch;
+    settings.scandoubler_h_sync_pulse = sd.scandoubler_h_sync_pulse;
+    settings.scandoubler_v_front_porch = sd.scandoubler_v_front_porch;
+    settings.scandoubler_v_sync_pulse = sd.scandoubler_v_sync_pulse;
+    settings.scandoubler_sync_polarity = sd.scandoubler_sync_polarity;
+
+    // restart the output so the new sync timing takes effect
+    if (active_video_output == VGA && settings.scandoubler_mode)
+    {
+        stop_video_output();
+        start_video_output(active_video_output);
+    }
+
+    return true;
+}
+
+static bool set_serial_command_value(const char *key, long value)
+{
+    bool is_mono = (active_capture_mode == CAP_MODE_MONO);
+    bool is_vga = (settings.video_out_type == VGA);
+    bool is_flag = (value == 0 || value == 1);
+    int16_t x_max = is_mono ? shX_MONO_MAX : shX_MAX;
+    int16_t y_max = is_mono ? shY_MONO_MAX : shY_MAX;
+
+    if (strncmp(key, "sd_", 3) == 0)
+        return set_scandoubler_timing_value(key, value);
+
+    if (strcmp(key, "mode") == 0 && value >= VIDEO_OUT_MODE_MIN && value <= VIDEO_OUT_MODE_MAX &&
+        (is_vga ? value != MODE_720x576_50Hz : value <= VIDEO_MODE_DVI_MAX))
+    {
+        if (value != settings.video_out_mode)
+        {
+            settings.video_out_mode = value;
+
+            if (active_video_output == settings.video_out_type)
+            {
+                stop_video_output();
+                // Update the horizontal and vertical shift values for the new video mode
+                settings.shX = video_modes[settings.video_out_mode]->shX;
+                settings.shY = video_modes[settings.video_out_mode]->shY;
+                start_video_output(active_video_output);
+            }
+        }
+    }
+    else if (strcmp(key, "scanlines") == 0 && is_flag && is_vga)
+    {
+        settings.scanlines_mode = value;
+        set_scanlines_mode();
+    }
+    else if (strcmp(key, "buffering") == 0 && is_flag)
+    {
+        settings.buffering_mode = value;
+        set_buffering_mode(settings.buffering_mode);
+    }
+    else if (strcmp(key, "scandoubler") == 0 && is_flag && is_vga)
+        apply_scandoubler_mode(value);
+    else if (strcmp(key, "frame_blend") == 0 && is_flag)
+    {
+        settings.frame_blend = value;
+        apply_frame_blend_mode(settings.frame_blend);
+    }
+    else if (strcmp(key, "sync_mode") == 0 && is_flag)
+        set_video_sync_mode(value);
+    else if (strcmp(key, "allow_512x192") == 0 && is_flag)
+        settings.allow_512x192 = value;
+    else if (strcmp(key, "pin_inv") == 0 && value >= 0 && value <= PIN_INVERSION_MASK)
+        set_pin_inversion_mask(value);
+    else if (strcmp(key, "delay") == 0 && value >= DELAY_MIN && value <= DELAY_MAX)
+        set_capture_delay(value);
+    else if (strcmp(key, "x_offset") == 0 && value >= 0 && value <= x_max)
+        set_capture_shX(x_max - value);
+    else if (strcmp(key, "y_offset") == 0 && value >= 0 && value <= y_max)
+        set_capture_shY(value);
+    else
+        return false;
+
+    return true;
+}
+
+static void handle_serial_command()
+{
+    char line[48];
+    uint8_t len = 0;
+
+    while (1)
+    {
+        int c = getchar_timeout_us(100000);
+
+        if (c == PICO_ERROR_TIMEOUT || c == '\n' || c == '\r')
+            break;
+
+        if (len < sizeof(line) - 1)
+            line[len++] = (char)c;
+    }
+
+    line[len] = 0;
+
+    // split "<command> <key> <value>"
+    char *key = strchr(line, ' ');
+    char *value = NULL;
+
+    if (key)
+    {
+        *key++ = 0;
+        value = strchr(key, ' ');
+
+        if (value)
+            *value++ = 0;
+    }
+
+    bool ok = false;
+
+    if (strcmp(line, "get") == 0)
+    {
+        print_serial_command_values();
+        ok = true;
+    }
+    else if (strcmp(line, "set") == 0 && value)
+    {
+        char *end;
+        long val = strtol(value, &end, 10);
+        ok = (end != value) && set_serial_command_value(key, val);
+    }
+    else if (strcmp(line, "save") == 0)
+    {
+        stop_video_output();
+        save_settings(&settings);
+        start_video_output(active_video_output);
+        ok = true;
+    }
+
+    printf(ok ? "$ok\n" : "$err\n");
+}
+
 // Input helper function to consolidate repetitive input reading logic
 char get_menu_input(int timeout_ms)
 {
     int c = getchar_timeout_us(timeout_ms * 1000);
+
+    if (c == '$')
+    {
+        handle_serial_command();
+        return 0;
+    }
+
     return (c == PICO_ERROR_TIMEOUT) ? 0 : (char)c;
 }
 
