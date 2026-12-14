@@ -52,6 +52,9 @@ static uint32_t *v_out_sync_vsync;    // pre-filled V-sync line (VH sync)
 static uint16_t y = 0;
 static uint16_t vga_whole_frame = 525;
 static int32_t scandoubler_target_lines = 625;
+static int16_t v_sync_start = 0; // V sync start line of the nominal frame
+static int16_t genlock_corr = 0; // genlock correction lines in this frame: > 0 inserted, < 0 removed
+static int16_t genlock_line = 0; // nominal line repeated by the inserted lines, or the first removed one
 static uint32_t scandoubler_clkdiv_base_q8 = 5120; // PIO clock divider of the output mode, 8.8 fixed point
 static uint32_t scandoubler_trim_frames = 0;       // frames in the current clock trim window
 static int32_t scandoubler_trim_steps = 0;         // frame length steps in the window: > 0 lengthened
@@ -234,6 +237,56 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
   }
 }
 
+// sets the V sync position of the nominal frame and the place of its genlock correction lines
+static inline void __attribute__((always_inline)) vga_genlock_frame_setup(void)
+{
+  // the nominal frame is scandoubler_target_lines long, its difference from the video mode goes to the front porch
+  v_sync_start = video_mode.v_visible_area + video_mode.v_front_porch + scandoubler_target_lines - video_mode.whole_frame;
+  if (v_sync_start < video_mode.v_visible_area)
+    v_sync_start = video_mode.v_visible_area;
+
+  int corr = vga_whole_frame - scandoubler_target_lines;
+  int removed = -corr;
+  int ins_line;
+  int rem_line;
+
+  // lines removed beyond the limit come off the end of the frame (back porch)
+  switch (settings.scandoubler_genlock_pos)
+  {
+  case GENLOCK_V_SYNC:
+    if (removed > video_mode.v_sync_pulse - 1) // keep at least one V sync line
+      removed = video_mode.v_sync_pulse - 1;
+    ins_line = v_sync_start;
+    rem_line = v_sync_start + video_mode.v_sync_pulse - removed;
+    break;
+
+  case GENLOCK_V_BACK_PORCH:
+    ins_line = scandoubler_target_lines - 1;
+    rem_line = scandoubler_target_lines - removed;
+    break;
+
+  case GENLOCK_FIRST_ACTIVE_LINE:
+    ins_line = 0;
+    rem_line = 0;
+    break;
+
+  case GENLOCK_LAST_ACTIVE_LINE:
+    ins_line = video_mode.v_visible_area - 1;
+    rem_line = video_mode.v_visible_area - removed;
+    break;
+
+  default: // GENLOCK_V_FRONT_PORCH
+    if (removed > v_sync_start - video_mode.v_visible_area)
+      removed = v_sync_start - video_mode.v_visible_area;
+    ins_line = v_sync_start - 1;
+    rem_line = v_sync_start - removed;
+    break;
+  }
+
+  genlock_corr = (corr > 0) ? corr : -removed;
+  genlock_line = (corr > 0) ? ins_line : rem_line;
+}
+
 static void __not_in_flash_func(dma_handler_vga)()
 {
   dma_hw->ints0 = 1u << dma_ch1;
@@ -245,41 +298,43 @@ static void __not_in_flash_func(dma_handler_vga)()
     y = 0;
     if (scandoubler_active)
       vga_scandoubler_genlock_step();
+    vga_genlock_frame_setup();
     if (!video_output_blank)
       get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
   }
 
-  // V sync position counted from the frame end: frame length changes (scandoubler genlock) go to the
-  // front porch, the back porch (V sync to image distance) stays fixed so the image does not jump
-  int v_sync_start = video_mode.v_visible_area + video_mode.v_front_porch + vga_whole_frame - video_mode.whole_frame;
-  if (v_sync_start < video_mode.v_visible_area)
-    v_sync_start = video_mode.v_visible_area;
+  // nominal frame line: the genlock correction lines repeat or skip nominal lines at the selected place
+  uint16_t vy = y;
+  if (genlock_corr > 0 && y > genlock_line)
+    vy = (y > genlock_line + genlock_corr) ? (y - genlock_corr) : genlock_line;
+  else if (genlock_corr < 0 && y >= genlock_line)
+    vy = y - genlock_corr;
 
   if (video_output_blank)
   {
     scr_buffer = NULL;
     scr_buffer_prev = NULL;
-    if (y >= v_sync_start &&
-        y < (v_sync_start + video_mode.v_sync_pulse))
+    if (vy >= v_sync_start &&
+        vy < (v_sync_start + video_mode.v_sync_pulse))
       dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
     else
       dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
     return;
   }
 
-  if (y >= video_mode.v_visible_area && y < v_sync_start)
+  if (vy >= video_mode.v_visible_area && vy < v_sync_start)
   {
     // vertical sync front porch
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
     return;
   }
-  else if (y >= v_sync_start && y < (v_sync_start + video_mode.v_sync_pulse))
+  else if (vy >= v_sync_start && vy < (v_sync_start + video_mode.v_sync_pulse))
   {
     // vertical sync pulse
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
     return;
   }
-  else if (y >= (v_sync_start + video_mode.v_sync_pulse) && y < vga_whole_frame)
+  else if (vy >= (v_sync_start + video_mode.v_sync_pulse) && vy < scandoubler_target_lines)
   {
     // vertical sync back porch
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
@@ -293,7 +348,7 @@ static void __not_in_flash_func(dma_handler_vga)()
   }
 
   // top and bottom black bars when the vertical size of the image is smaller than the vertical resolution of the screen
-  if (y < v_margin || y >= (v_visible_area + v_margin))
+  if (vy < v_margin || vy >= (v_visible_area + v_margin))
   {
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
     return;
@@ -302,13 +357,13 @@ static void __not_in_flash_func(dma_handler_vga)()
   // image area
   uint8_t line;
   if (video_mode.div == 2)
-    line = (uint8_t)(y & 3);
+    line = (uint8_t)(vy & 3);
   else if (video_mode.div == 4)
-    line = (uint8_t)(y & 7);
+    line = (uint8_t)(vy & 7);
   else
   {
-    uint32_t q6 = ((uint32_t)y * 10923u) >> 16;
-    line = (uint8_t)(y - q6 * 6u);
+    uint32_t q6 = ((uint32_t)vy * 10923u) >> 16;
+    line = (uint8_t)(vy - q6 * 6u);
   }
 
   switch (video_mode.div)
@@ -403,7 +458,7 @@ static void __not_in_flash_func(dma_handler_vga)()
     return;
   }
 
-  uint16_t dy = (uint16_t)(y - v_margin);
+  uint16_t dy = (uint16_t)(vy - v_margin);
   uint16_t scaled_y = (video_mode.div == 2) ? (dy >> 1) : ((video_mode.div == 4) ? (dy >> 2) : (uint16_t)(((uint32_t)dy * 43691u) >> 17)); // represents the line in the original captured image
 
   if (active_capture_mode == CAP_MODE_MONO)
@@ -528,6 +583,7 @@ void start_vga()
   scandoubler_clock_trim = 0;
   scandoubler_trim_frames = 0;
   scandoubler_trim_steps = 0;
+  vga_genlock_frame_setup();
 
   // sync pulse patterns (positive polarity)
   static const uint8_t NO_SYNC = 0b00000000;

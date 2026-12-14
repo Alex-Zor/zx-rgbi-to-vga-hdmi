@@ -213,7 +213,7 @@ void osd_menu_update()
         if (osd_menu.current_menu == MENU_TYPE_MAIN)
             max_items = MAIN_ITEM_COUNT - 1;
         else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
-            max_items = 5; // Output menu: 0-5 (6 items: mode, scanlines, scandoubler, buffering, frame blend, back)
+            max_items = 6; // Output menu: 0-6 (7 items: mode, scanlines, scandoubler, genlock, buffering, frame blend, back)
         else if (osd_menu.current_menu == MENU_TYPE_CAPTURE)
             max_items = 3; // Capture menu: 0-3 (4 items: sync, 512x192, inversion, back)
         else if (osd_menu.current_menu == MENU_TYPE_IMAGE_ADJUST)
@@ -316,7 +316,7 @@ void osd_menu_update()
             }
             else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
             {                                // Output submenu selection
-                uint8_t back_item_index = 5; // 6 items (mode, scanlines, scandoubler, buffering, frame blend, back)
+                uint8_t back_item_index = 6; // 7 items (mode, scanlines, scandoubler, genlock, buffering, frame blend, back)
                 bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
 
                 if (osd_menu_state.selected_item == back_item_index)
@@ -383,7 +383,14 @@ void osd_menu_update()
                         menu_changed = true;
                     }
                 }
-                else if (osd_menu_state.selected_item == 3 && !sc_vga)
+                else if (osd_menu_state.selected_item == 3 && sc_vga)
+                { // Genlock lines position - cycle (read by the output every frame, no restart)
+                    genlock_pos_t pos = settings.scandoubler_genlock_pos;
+                    settings.scandoubler_genlock_pos = (pos >= SCANDOUBLER_GENLOCK_POS_MAX) ? SCANDOUBLER_GENLOCK_POS_MIN : pos + 1;
+                    osd_state.needs_redraw = true;
+                    menu_changed = true;
+                }
+                else if (osd_menu_state.selected_item == 4 && !sc_vga)
                 { // Buffering - toggle between X1 and X3
                     settings.buffering_mode = !settings.buffering_mode;
                     extern void set_buffering_mode(bool);
@@ -391,7 +398,7 @@ void osd_menu_update()
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 4 && !sc_vga)
+                else if (osd_menu_state.selected_item == 5 && !sc_vga)
                 { // Frame blend - RGBI 2-frame averaging toggle
                     volatile uint8_t *raw_fb = (volatile uint8_t *)&settings.frame_blend;
                     uint8_t next_fb = (*raw_fb == 0) ? 1 : 0;
@@ -587,10 +594,17 @@ static void render_output_menu()
         "1280X1024@60 D3",
         "1280X1024@60 D4",
     };
+    const char *genlock_pos_names[] = {
+        "V FRONT",
+        "V SYNC",
+        "V BACK",
+        "FIRST LINE",
+        "LAST LINE",
+    };
     const char *current_mode_name = "UNKNOWN";
     bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
 
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
     {
         uint8_t row = OSD_MENU_START_ROW + i;
         uint8_t color = OSD_COLOR_TEXT;
@@ -614,9 +628,11 @@ static void render_output_menu()
         }
         else if (i == 2 && settings.video_out_type == DVI)
             color = OSD_COLOR_DIMMED;
-        else if ((i == 3 || i == 4) && sc_vga)
+        else if (i == 3 && !sc_vga)
             color = OSD_COLOR_DIMMED;
-        else if (i == 4 && active_capture_mode == CAP_MODE_MONO)
+        else if ((i == 4 || i == 5) && sc_vga)
+            color = OSD_COLOR_DIMMED;
+        else if (i == 5 && active_capture_mode == CAP_MODE_MONO)
             color = OSD_COLOR_DIMMED;
 
         menu_item_colors(i == osd_menu_state.selected_item, i == 0 && !sc_vga && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
@@ -657,10 +673,12 @@ static void render_output_menu()
         else if (i == 2)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANDOUBLER", settings.scandoubler_mode ? "ON" : "OFF");
         else if (i == 3)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "GENLOCK", genlock_pos_names[settings.scandoubler_genlock_pos]);
         else if (i == 4)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", settings.frame_blend ? "ON" : "OFF");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
         else if (i == 5)
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", settings.frame_blend ? "ON" : "OFF");
+        else if (i == 6)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
         if (i == 0 && !sc_vga && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)

@@ -168,6 +168,7 @@ void print_scandoubler_timing_menu()
 
     printf("  n   toggle H sync polarity\n");
     printf("  m   toggle V sync polarity\n");
+    printf("  f   change genlock lines position\n");
     printf("  d   reset to defaults\n\n");
 
     printf("  p   show configuration\n");
@@ -341,6 +342,10 @@ void print_scandoubler_timing()
     printf("  Scandoubler H sync .......... %d (%s)\n", settings.scandoubler_h_sync_pulse, (settings.scandoubler_sync_polarity & 0b01000000) ? "negative" : "positive");
     printf("  Scandoubler V front porch ... %d\n", settings.scandoubler_v_front_porch);
     printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
+
+    // where the frame length changes of the genlock go (genlock_pos_t order)
+    static const char *genlock_pos_names[] = {"V front porch", "V sync", "V back porch", "first active line", "last active line"};
+    printf("  Scandoubler genlock lines ... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
 }
 
 void print_dividers()
@@ -793,6 +798,7 @@ void handle_serial_menu()
                 uint8_t v_front_porch = settings.scandoubler_v_front_porch;
                 uint8_t v_sync_pulse = settings.scandoubler_v_sync_pulse;
                 uint8_t sync_polarity = settings.scandoubler_sync_polarity;
+                genlock_pos_t genlock_pos = settings.scandoubler_genlock_pos;
 
                 switch (inchar)
                 {
@@ -852,12 +858,17 @@ void handle_serial_menu()
                     settings.scandoubler_sync_polarity ^= 0b10000000; // V sync polarity bit
                     break;
 
+                case 'f':
+                    settings.scandoubler_genlock_pos = (genlock_pos >= SCANDOUBLER_GENLOCK_POS_MAX) ? SCANDOUBLER_GENLOCK_POS_MIN : genlock_pos + 1;
+                    break;
+
                 case 'd':
                     settings.scandoubler_h_front_porch = SCANDOUBLER_H_FRONT_PORCH_DEF;
                     settings.scandoubler_h_sync_pulse = SCANDOUBLER_H_SYNC_PULSE_DEF;
                     settings.scandoubler_v_front_porch = SCANDOUBLER_V_FRONT_PORCH_DEF;
                     settings.scandoubler_v_sync_pulse = SCANDOUBLER_V_SYNC_PULSE_DEF;
                     settings.scandoubler_sync_polarity = SCANDOUBLER_SYNC_POLARITY_DEF;
+                    settings.scandoubler_genlock_pos = SCANDOUBLER_GENLOCK_POS_DEF;
                     break;
 
                 default:
@@ -868,7 +879,8 @@ void handle_serial_menu()
                     h_sync_pulse != settings.scandoubler_h_sync_pulse ||
                     v_front_porch != settings.scandoubler_v_front_porch ||
                     v_sync_pulse != settings.scandoubler_v_sync_pulse ||
-                    sync_polarity != settings.scandoubler_sync_polarity)
+                    sync_polarity != settings.scandoubler_sync_polarity ||
+                    genlock_pos != settings.scandoubler_genlock_pos)
                 {
                     // restart the output so the new sync timing takes effect
                     if (active_video_output == VGA && settings.scandoubler_mode)

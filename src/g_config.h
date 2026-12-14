@@ -89,6 +89,18 @@ typedef enum video_out_mode_t
 
 #define VIDEO_MODE_DVI_MAX MODE_720x576_50Hz
 
+// VGA scandoubler: where the genlock correction lines (frame length changes) are placed
+typedef enum genlock_pos_t
+{
+  GENLOCK_POS_MIN,
+  GENLOCK_V_FRONT_PORCH = GENLOCK_POS_MIN,
+  GENLOCK_V_SYNC,
+  GENLOCK_V_BACK_PORCH,
+  GENLOCK_FIRST_ACTIVE_LINE,
+  GENLOCK_LAST_ACTIVE_LINE,
+  GENLOCK_POS_MAX = GENLOCK_LAST_ACTIVE_LINE,
+} genlock_pos_t;
+
 typedef enum capture_mode_t
 {
   CAP_MODE_RGBI = 0,      // 7 MHz, 416x304, 4-bit RGBI
@@ -119,6 +131,7 @@ typedef struct settings_t
   uint8_t scandoubler_v_front_porch;
   uint8_t scandoubler_v_sync_pulse;
   uint8_t scandoubler_sync_polarity;
+  genlock_pos_t scandoubler_genlock_pos;
   uint32_t crc;
 } settings_t;
 
@@ -166,6 +179,7 @@ extern volatile capture_mode_t detected_capture_mode;
 #define SCANDOUBLER_H_SYNC_PULSE_MIN 8
 #define SCANDOUBLER_V_FRONT_PORCH_MIN 1
 #define SCANDOUBLER_V_SYNC_PULSE_MIN 1
+#define SCANDOUBLER_GENLOCK_POS_MIN GENLOCK_POS_MIN
 
 // settings MAX values
 #define VIDEO_OUT_TYPE_MAX OUTPUT_TYPE_MAX
@@ -182,6 +196,7 @@ extern volatile capture_mode_t detected_capture_mode;
 #define SCANDOUBLER_V_SYNC_PULSE_MAX 10
 #define SCANDOUBLER_V_PORCH_SYNC_MAX 20 // front porch + sync: keeps back porch >= 6 at the shortest genlock frame (602 - 576 - 20)
 #define SCANDOUBLER_SYNC_POLARITY_MASK 0xc0
+#define SCANDOUBLER_GENLOCK_POS_MAX GENLOCK_POS_MAX
 
 // settings DEFAULT values
 #define VIDEO_OUT_TYPE_DEF VGA
@@ -197,6 +212,7 @@ extern volatile capture_mode_t detected_capture_mode;
 #define SCANDOUBLER_V_FRONT_PORCH_DEF 5
 #define SCANDOUBLER_V_SYNC_PULSE_DEF 5
 #define SCANDOUBLER_SYNC_POLARITY_DEF 0b11000000 // negative
+#define SCANDOUBLER_GENLOCK_POS_DEF GENLOCK_V_FRONT_PORCH
 
 // video timing
 // 64 us - duration of a single scanline, 12 us - combined duration of the front porch, horizontal sync pulse, and back porch

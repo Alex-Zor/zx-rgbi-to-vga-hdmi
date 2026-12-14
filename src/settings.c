@@ -38,6 +38,7 @@ settings_t default_settings = {
     .scandoubler_v_front_porch = SCANDOUBLER_V_FRONT_PORCH_DEF,
     .scandoubler_v_sync_pulse = SCANDOUBLER_V_SYNC_PULSE_DEF,
     .scandoubler_sync_polarity = SCANDOUBLER_SYNC_POLARITY_DEF,
+    .scandoubler_genlock_pos = SCANDOUBLER_GENLOCK_POS_DEF,
     .crc = 0,
 };
 
@@ -117,6 +118,10 @@ void check_settings(settings_t *settings)
   }
 
   settings->scandoubler_sync_polarity &= SCANDOUBLER_SYNC_POLARITY_MASK;
+
+  if (settings->scandoubler_genlock_pos > SCANDOUBLER_GENLOCK_POS_MAX ||
+      settings->scandoubler_genlock_pos < SCANDOUBLER_GENLOCK_POS_MIN)
+    settings->scandoubler_genlock_pos = SCANDOUBLER_GENLOCK_POS_DEF;
 
   settings->crc = calculate_settings_crc(settings);
 }
