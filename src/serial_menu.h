@@ -9,6 +9,7 @@ void print_video_out_type_menu();
 void print_scanlines_mode_menu();
 void print_buffering_mode_menu();
 void print_image_tuning_menu();
+void print_scandoubler_timing_menu();
 void print_test_menu();
 
 // Configuration print functions
@@ -20,6 +21,7 @@ void print_input_capture_mode();
 void print_capture_delay();
 void print_x_offset();
 void print_y_offset();
+void print_scandoubler_timing();
 void print_dividers();
 void print_settings();
 

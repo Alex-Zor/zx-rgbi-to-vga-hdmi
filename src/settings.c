@@ -33,6 +33,11 @@ settings_t default_settings = {
     .delay_mono = DELAY_MONO_DEF,
     .shX_mono = shX_MONO_DEF,
     .shY_mono = shY_MONO_DEF,
+    .scandoubler_h_front_porch = SCANDOUBLER_H_FRONT_PORCH_DEF,
+    .scandoubler_h_sync_pulse = SCANDOUBLER_H_SYNC_PULSE_DEF,
+    .scandoubler_v_front_porch = SCANDOUBLER_V_FRONT_PORCH_DEF,
+    .scandoubler_v_sync_pulse = SCANDOUBLER_V_SYNC_PULSE_DEF,
+    .scandoubler_sync_polarity = SCANDOUBLER_SYNC_POLARITY_DEF,
     .crc = 0,
 };
 
@@ -90,6 +95,28 @@ void check_settings(settings_t *settings)
   if (settings->shY_mono > shY_MONO_MAX ||
       settings->shY_mono < shY_MONO_MIN)
     settings->shY_mono = shY_MONO_DEF;
+
+  if (settings->scandoubler_h_front_porch > SCANDOUBLER_H_FRONT_PORCH_MAX ||
+      settings->scandoubler_h_front_porch < SCANDOUBLER_H_FRONT_PORCH_MIN ||
+      settings->scandoubler_h_sync_pulse > SCANDOUBLER_H_SYNC_PULSE_MAX ||
+      settings->scandoubler_h_sync_pulse < SCANDOUBLER_H_SYNC_PULSE_MIN ||
+      settings->scandoubler_h_front_porch + settings->scandoubler_h_sync_pulse > SCANDOUBLER_H_PORCH_SYNC_MAX)
+  {
+    settings->scandoubler_h_front_porch = SCANDOUBLER_H_FRONT_PORCH_DEF;
+    settings->scandoubler_h_sync_pulse = SCANDOUBLER_H_SYNC_PULSE_DEF;
+  }
+
+  if (settings->scandoubler_v_front_porch > SCANDOUBLER_V_FRONT_PORCH_MAX ||
+      settings->scandoubler_v_front_porch < SCANDOUBLER_V_FRONT_PORCH_MIN ||
+      settings->scandoubler_v_sync_pulse > SCANDOUBLER_V_SYNC_PULSE_MAX ||
+      settings->scandoubler_v_sync_pulse < SCANDOUBLER_V_SYNC_PULSE_MIN ||
+      settings->scandoubler_v_front_porch + settings->scandoubler_v_sync_pulse > SCANDOUBLER_V_PORCH_SYNC_MAX)
+  {
+    settings->scandoubler_v_front_porch = SCANDOUBLER_V_FRONT_PORCH_DEF;
+    settings->scandoubler_v_sync_pulse = SCANDOUBLER_V_SYNC_PULSE_DEF;
+  }
+
+  settings->scandoubler_sync_polarity &= SCANDOUBLER_SYNC_POLARITY_MASK;
 
   settings->crc = calculate_settings_crc(settings);
 }

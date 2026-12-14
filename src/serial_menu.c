@@ -57,6 +57,7 @@ void print_main_menu()
 
     printf("  b   set buffering mode\n");
     printf("  l   toggle line scandoubler mode (VGA)\n");
+    printf("  g   set scandoubler sync timing (VGA)\n");
     printf("  f   set frame blend mode (RGBI)\n");
     printf("  y   toggle video sync mode (composite/separate)\n");
     printf("  x   toggle allow 512x192 mono at 14 MHz\n");
@@ -145,6 +146,29 @@ void print_image_tuning_menu()
     printf("  k   shift image DOWN\n");
     printf("  j   shift image LEFT\n");
     printf("  l   shift image RIGHT\n\n");
+
+    printf("  p   show configuration\n");
+    printf("  h   show help (this menu)\n");
+    printf("  q   exit to main menu\n\n");
+}
+
+void print_scandoubler_timing_menu()
+{
+    printf("\n      * Scandoubler sync timing (VGA) *\n\n");
+
+    printf("  j   shift image LEFT  (H front porch +2)\n");
+    printf("  l   shift image RIGHT (H front porch -2)\n");
+    printf("  i   shift image UP    (V front porch +1)\n");
+    printf("  k   shift image DOWN  (V front porch -1)\n\n");
+
+    printf("  a   increment H sync width (+2)\n");
+    printf("  z   decrement H sync width (-2)\n");
+    printf("  s   increment V sync width (+1)\n");
+    printf("  x   decrement V sync width (-1)\n\n");
+
+    printf("  n   toggle H sync polarity\n");
+    printf("  m   toggle V sync polarity\n");
+    printf("  d   reset to defaults\n\n");
 
     printf("  p   show configuration\n");
     printf("  h   show help (this menu)\n");
@@ -309,6 +333,14 @@ void print_y_offset()
 {
     printf("  Y offset .................... ");
     printf("%d\n", active_capture_mode == CAP_MODE_MONO ? settings.shY_mono : settings.shY);
+}
+
+void print_scandoubler_timing()
+{
+    printf("  Scandoubler H front porch ... %d\n", settings.scandoubler_h_front_porch);
+    printf("  Scandoubler H sync .......... %d (%s)\n", settings.scandoubler_h_sync_pulse, (settings.scandoubler_sync_polarity & 0b01000000) ? "negative" : "positive");
+    printf("  Scandoubler V front porch ... %d\n", settings.scandoubler_v_front_porch);
+    printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
 }
 
 void print_dividers()
@@ -733,6 +765,119 @@ void handle_serial_menu()
 
                 default:
                     break;
+                }
+
+                if (inchar == 'q')
+                {
+                    inchar = 'h';
+                    break;
+                }
+
+                inchar = 0;
+            }
+
+            break;
+        }
+
+        case 'g':
+        {
+            inchar = 'h';
+
+            while (1)
+            {
+                if (inchar != 'h')
+                    inchar = get_menu_input(10);
+
+                uint8_t h_front_porch = settings.scandoubler_h_front_porch;
+                uint8_t h_sync_pulse = settings.scandoubler_h_sync_pulse;
+                uint8_t v_front_porch = settings.scandoubler_v_front_porch;
+                uint8_t v_sync_pulse = settings.scandoubler_v_sync_pulse;
+                uint8_t sync_polarity = settings.scandoubler_sync_polarity;
+
+                switch (inchar)
+                {
+                case 'p':
+                    print_scandoubler_timing();
+                    break;
+
+                case 'h':
+                    print_scandoubler_timing_menu();
+                    break;
+
+                case 'j':
+                    if (h_front_porch + 2 <= SCANDOUBLER_H_FRONT_PORCH_MAX && h_front_porch + 2 + h_sync_pulse <= SCANDOUBLER_H_PORCH_SYNC_MAX)
+                        settings.scandoubler_h_front_porch += 2;
+                    break;
+
+                case 'l':
+                    if (h_front_porch - 2 >= SCANDOUBLER_H_FRONT_PORCH_MIN)
+                        settings.scandoubler_h_front_porch -= 2;
+                    break;
+
+                case 'i':
+                    if (v_front_porch + 1 <= SCANDOUBLER_V_FRONT_PORCH_MAX && v_front_porch + 1 + v_sync_pulse <= SCANDOUBLER_V_PORCH_SYNC_MAX)
+                        settings.scandoubler_v_front_porch++;
+                    break;
+
+                case 'k':
+                    if (v_front_porch - 1 >= SCANDOUBLER_V_FRONT_PORCH_MIN)
+                        settings.scandoubler_v_front_porch--;
+                    break;
+
+                case 'a':
+                    if (h_sync_pulse + 2 <= SCANDOUBLER_H_SYNC_PULSE_MAX && h_front_porch + h_sync_pulse + 2 <= SCANDOUBLER_H_PORCH_SYNC_MAX)
+                        settings.scandoubler_h_sync_pulse += 2;
+                    break;
+
+                case 'z':
+                    if (h_sync_pulse - 2 >= SCANDOUBLER_H_SYNC_PULSE_MIN)
+                        settings.scandoubler_h_sync_pulse -= 2;
+                    break;
+
+                case 's':
+                    if (v_sync_pulse + 1 <= SCANDOUBLER_V_SYNC_PULSE_MAX && v_front_porch + v_sync_pulse + 1 <= SCANDOUBLER_V_PORCH_SYNC_MAX)
+                        settings.scandoubler_v_sync_pulse++;
+                    break;
+
+                case 'x':
+                    if (v_sync_pulse - 1 >= SCANDOUBLER_V_SYNC_PULSE_MIN)
+                        settings.scandoubler_v_sync_pulse--;
+                    break;
+
+                case 'n':
+                    settings.scandoubler_sync_polarity ^= 0b01000000; // H sync polarity bit
+                    break;
+
+                case 'm':
+                    settings.scandoubler_sync_polarity ^= 0b10000000; // V sync polarity bit
+                    break;
+
+                case 'd':
+                    settings.scandoubler_h_front_porch = SCANDOUBLER_H_FRONT_PORCH_DEF;
+                    settings.scandoubler_h_sync_pulse = SCANDOUBLER_H_SYNC_PULSE_DEF;
+                    settings.scandoubler_v_front_porch = SCANDOUBLER_V_FRONT_PORCH_DEF;
+                    settings.scandoubler_v_sync_pulse = SCANDOUBLER_V_SYNC_PULSE_DEF;
+                    settings.scandoubler_sync_polarity = SCANDOUBLER_SYNC_POLARITY_DEF;
+                    break;
+
+                default:
+                    break;
+                }
+
+                if (h_front_porch != settings.scandoubler_h_front_porch ||
+                    h_sync_pulse != settings.scandoubler_h_sync_pulse ||
+                    v_front_porch != settings.scandoubler_v_front_porch ||
+                    v_sync_pulse != settings.scandoubler_v_sync_pulse ||
+                    sync_polarity != settings.scandoubler_sync_polarity)
+                {
+                    // restart the output so the new sync timing takes effect
+                    if (active_video_output == VGA && settings.scandoubler_mode)
+                    {
+                        stop_video_output();
+                        start_video_output(active_video_output);
+                    }
+
+                    print_scandoubler_timing();
                 }
 
                 if (inchar == 'q')

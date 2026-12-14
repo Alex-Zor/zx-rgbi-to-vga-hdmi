@@ -114,6 +114,11 @@ typedef struct settings_t
   int8_t delay_mono;
   int16_t shX_mono;
   int16_t shY_mono;
+  uint8_t scandoubler_h_front_porch; // VGA scandoubler sync timing (line and frame length are fixed)
+  uint8_t scandoubler_h_sync_pulse;
+  uint8_t scandoubler_v_front_porch;
+  uint8_t scandoubler_v_sync_pulse;
+  uint8_t scandoubler_sync_polarity;
   uint32_t crc;
 } settings_t;
 
@@ -157,6 +162,10 @@ extern volatile capture_mode_t detected_capture_mode;
 #define shY_MIN 0
 #define shX_MONO_MIN 0
 #define shY_MONO_MIN 0
+#define SCANDOUBLER_H_FRONT_PORCH_MIN 2
+#define SCANDOUBLER_H_SYNC_PULSE_MIN 8
+#define SCANDOUBLER_V_FRONT_PORCH_MIN 1
+#define SCANDOUBLER_V_SYNC_PULSE_MIN 1
 
 // settings MAX values
 #define VIDEO_OUT_TYPE_MAX OUTPUT_TYPE_MAX
@@ -166,6 +175,13 @@ extern volatile capture_mode_t detected_capture_mode;
 #define shY_MAX 100
 #define shX_MONO_MAX 250
 #define shY_MONO_MAX 150
+#define SCANDOUBLER_H_FRONT_PORCH_MAX 128
+#define SCANDOUBLER_H_SYNC_PULSE_MAX 128
+#define SCANDOUBLER_H_PORCH_SYNC_MAX 142 // front porch + sync: keeps back porch >= 2 (864 - 720 - 2)
+#define SCANDOUBLER_V_FRONT_PORCH_MAX 19
+#define SCANDOUBLER_V_SYNC_PULSE_MAX 10
+#define SCANDOUBLER_V_PORCH_SYNC_MAX 20 // front porch + sync: keeps back porch >= 6 at the shortest genlock frame (602 - 576 - 20)
+#define SCANDOUBLER_SYNC_POLARITY_MASK 0xc0
 
 // settings DEFAULT values
 #define VIDEO_OUT_TYPE_DEF VGA
@@ -176,6 +192,11 @@ extern volatile capture_mode_t detected_capture_mode;
 #define DELAY_MONO_DEF 15
 #define shX_MONO_DEF 136
 #define shY_MONO_DEF 34
+#define SCANDOUBLER_H_FRONT_PORCH_DEF 12 // same as 720x576 @50Hz
+#define SCANDOUBLER_H_SYNC_PULSE_DEF 64
+#define SCANDOUBLER_V_FRONT_PORCH_DEF 5
+#define SCANDOUBLER_V_SYNC_PULSE_DEF 5
+#define SCANDOUBLER_SYNC_POLARITY_DEF 0b11000000 // negative
 
 // video timing
 // 64 us - duration of a single scanline, 12 us - combined duration of the front porch, horizontal sync pulse, and back porch
