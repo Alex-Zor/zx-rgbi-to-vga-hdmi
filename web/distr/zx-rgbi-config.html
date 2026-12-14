@@ -261,11 +261,12 @@ pre {
     <div class="row"><span>V front porch</span><input type="range" data-key="sd_v_front_porch" min="1" max="19" step="1"></div>
     <div class="row"><span>V sync</span><input type="range" data-key="sd_v_sync" min="1" max="10" step="1"></div>
     <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
-    <label class="row"><span>Genlock lines</span>
+    <label class="row"><span>Genlock</span>
       <select data-key="sd_genlock_pos">
-        <option value="0">V front porch</option>
-        <option value="1">V sync</option>
-        <option value="2">last active line</option>
+        <option value="0">pixel clock</option>
+        <option value="1">V front porch lines</option>
+        <option value="2">V sync lines</option>
+        <option value="3">last active line</option>
       </select>
     </label>
   </section>

@@ -392,7 +392,7 @@ void print_scandoubler_timing_menu()
 
     printf("  n   toggle H sync polarity\n");
     printf("  m   toggle V sync polarity\n");
-    printf("  f   change genlock lines position\n");
+    printf("  f   change genlock mode\n");
     printf("  d   reset to defaults\n");
     printf("  c   show genlock statistics\n\n");
 
@@ -568,9 +568,9 @@ void print_scandoubler_timing()
     printf("  Scandoubler V front porch ... %d\n", settings.scandoubler_v_front_porch);
     printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
 
-    // where the frame length changes of the genlock go (genlock_pos_t order)
-    static const char *genlock_pos_names[] = {"V front porch", "V sync", "last active line"};
-    printf("  Scandoubler genlock lines ... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
+    // genlock by the pixel clock, or where its frame length changes go (genlock_pos_t order)
+    static const char *genlock_pos_names[] = {"pixel clock", "V front porch lines", "V sync lines", "last active line"};
+    printf("  Scandoubler genlock ......... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
 }
 
 void print_scandoubler_stats()

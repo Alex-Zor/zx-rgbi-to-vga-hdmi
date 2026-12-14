@@ -384,7 +384,7 @@ void osd_menu_update()
                     }
                 }
                 else if (osd_menu_state.selected_item == 3 && sc_vga)
-                { // Genlock lines position - cycle (read by the output every frame, no restart)
+                { // Genlock mode - cycle (read by the output every frame, no restart)
                     genlock_pos_t pos = settings.scandoubler_genlock_pos;
                     settings.scandoubler_genlock_pos = (pos >= SCANDOUBLER_GENLOCK_POS_MAX) ? SCANDOUBLER_GENLOCK_POS_MIN : pos + 1;
                     osd_state.needs_redraw = true;
@@ -595,6 +595,7 @@ static void render_output_menu()
         "1280X1024@60 D4",
     };
     const char *genlock_pos_names[] = {
+        "CLOCK",
         "V FRONT",
         "V SYNC",
         "LAST LINE",
