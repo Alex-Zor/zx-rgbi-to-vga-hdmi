@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZX RGBI to VGA/HDMI configuration</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>ZX RGB(I) to VGA/HDMI</h1>
+  <div id="device" class="muted">Not connected</div>
+  <div class="actions">
+    <button id="save" disabled>Save to flash</button>
+    <button id="connect" class="primary">Connect</button>
+  </div>
+</header>
+
+<p id="unsupported" class="warning" hidden>
+  This browser has no Web Serial. Open the page in Chrome or Edge on a desktop computer.
+</p>
+
+<main id="panels" class="disabled">
+  <section>
+    <h2>Output</h2>
+    <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
+    <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
+    <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
+    <label class="row"><span>Buffering x3</span><input type="checkbox" data-key="buffering"></label>
+    <label class="row"><span>Frame blend (RGBI)</span><input type="checkbox" data-key="frame_blend"></label>
+  </section>
+
+  <section>
+    <h2>Capture</h2>
+    <label class="row"><span>Video sync</span>
+      <select data-key="sync_mode"><option value="0">composite</option><option value="1">separate</option></select>
+    </label>
+    <label class="row"><span>Allow 512x192 (14 MHz mono)</span><input type="checkbox" data-key="allow_512x192"></label>
+    <div class="row"><span>Pin inversion</span>
+      <div id="pin_inv" class="bits">
+        <label><input type="checkbox" data-bit="0">B</label>
+        <label><input type="checkbox" data-bit="1">G</label>
+        <label><input type="checkbox" data-bit="2">R</label>
+        <label><input type="checkbox" data-bit="3">I</label>
+        <label><input type="checkbox" data-bit="4">HS</label>
+        <label><input type="checkbox" data-bit="5">VS</label>
+        <label><input type="checkbox" data-bit="6">F</label>
+      </div>
+    </div>
+    <div class="row"><span>Capture delay</span><input type="range" data-key="delay" min="0" max="31" step="1"></div>
+    <div class="row"><span>X offset</span><input type="range" data-key="x_offset" min="0" max="100" step="1"></div>
+    <div class="row"><span>Y offset</span><input type="range" data-key="y_offset" min="0" max="100" step="1"></div>
+  </section>
+
+  <section id="sd_timing">
+    <h2>Scandoubler sync (VGA)</h2>
+    <div class="row"><span>H front porch</span><input type="range" data-key="sd_h_front_porch" min="2" max="128" step="2"></div>
+    <div class="row"><span>H sync</span><input type="range" data-key="sd_h_sync" min="8" max="128" step="2"></div>
+    <label class="row"><span>H sync negative</span><input type="checkbox" data-key="sd_h_negative"></label>
+    <div class="row"><span>V front porch</span><input type="range" data-key="sd_v_front_porch" min="1" max="19" step="1"></div>
+    <div class="row"><span>V sync</span><input type="range" data-key="sd_v_sync" min="1" max="10" step="1"></div>
+    <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
+    <label class="row"><span>Genlock lines</span>
+      <select data-key="sd_genlock_pos">
+        <option value="0">V front porch</option>
+        <option value="1">V sync</option>
+        <option value="2">V back porch</option>
+        <option value="3">first active line</option>
+        <option value="4">last active line</option>
+      </select>
+    </label>
+  </section>
+
+  <section id="sd_stats">
+    <h2>Genlock</h2>
+    <dl id="stats"></dl>
+  </section>
+</main>
+
+<details id="log_box">
+  <summary>Serial log</summary>
+  <pre id="log"></pre>
+</details>
+
+<script src="serial.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
