@@ -19,6 +19,9 @@
 extern settings_t settings;
 video_out_type_t active_video_output = VIDEO_OUT_TYPE_DEF;
 volatile bool video_output_blank = false;
+// black picture with the sync kept, for a faster screen capture; back on at video_output_hidden_until
+volatile bool video_output_hidden = false;
+uint64_t video_output_hidden_until = 0;
 
 video_mode_t video_mode;
 int16_t h_visible_area;

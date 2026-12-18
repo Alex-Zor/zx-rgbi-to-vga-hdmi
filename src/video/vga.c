@@ -336,7 +336,7 @@ static void __not_in_flash_func(dma_handler_vga)()
   else if (genlock_corr < 0 && y >= genlock_line)
     vy = y - genlock_corr;
 
-  if (video_output_blank)
+  if (video_output_blank || video_output_hidden)
   {
     scr_buffer = NULL;
     scr_buffer_prev = NULL;

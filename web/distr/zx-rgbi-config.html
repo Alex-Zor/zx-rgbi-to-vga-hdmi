@@ -205,6 +205,23 @@ pre {
   background: #0f1113;
   font-size: 12px;
 }
+
+#preview {
+  display: block;
+  width: 100%;
+  max-width: 832px;
+  margin: 8px auto 0;
+  background: #000;
+  image-rendering: pixelated;
+}
+
+#preview_box {
+  grid-column: 1 / -1;
+}
+
+#preview_run {
+  min-width: 80px;
+}
 </style>
 </head>
 <body>
@@ -279,6 +296,12 @@ pre {
     <h2>Genlock</h2>
     <dl id="stats"></dl>
   </section>
+
+  <section id="preview_box">
+    <h2>Screen capture</h2>
+    <div class="row"><span id="preview_info" class="muted">Stopped</span><button id="preview_run" class="primary">Start</button></div>
+    <canvas id="preview" width="416" height="304"></canvas>
+  </section>
 </main>
 
 <details id="log_box">
@@ -289,6 +312,8 @@ pre {
 <script>
 // Web Serial link to the board's machine protocol (see src/serial_menu.c):
 //   "$get\n", "$set <key> <value>\n", "$save\n" -> key=value lines, then "$ok" or "$err"
+//   "$frame [full]\n" -> a "$frame <cap_mode> <width> <height> <stride> <frame_count>" line, the changed lines
+//   (see decodeFrame), then "$ok"
 class BoardLink {
   constructor(onLog, onClose) {
     this.onLog = onLog;
@@ -297,6 +322,8 @@ class BoardLink {
     this.writer = null;
     this.reader = null;
     this.pending = null;
+    this.frame = null; // the frame being received
+    this.image = null; // the picture the frames update
     this.queue = Promise.resolve();
     this.encoder = new TextEncoder();
   }
@@ -333,7 +360,7 @@ class BoardLink {
 
   async readLoop() {
     const decoder = new TextDecoder();
-    let text = '';
+    let rest = new Uint8Array(0);
 
     this.reader = this.port.readable.getReader();
     try {
@@ -341,13 +368,26 @@ class BoardLink {
         const { value, done } = await this.reader.read();
         if (done)
           break;
-        text += decoder.decode(value, { stream: true });
 
-        let end;
-        while ((end = text.indexOf('\n')) >= 0) {
-          this.handleLine(text.slice(0, end).replace(/\r$/, ''));
-          text = text.slice(end + 1);
+        const bytes = new Uint8Array(rest.length + value.length);
+        bytes.set(rest);
+        bytes.set(value, rest.length);
+
+        // lines, or the raw bytes of a frame
+        let pos = 0;
+        while (pos < bytes.length) {
+          if (this.frame) {
+            pos = this.decodeFrame(bytes, pos);
+            continue;
+          }
+
+          const end = bytes.indexOf(10, pos);
+          if (end < 0)
+            break;
+          this.handleLine(decoder.decode(bytes.subarray(pos, end)).replace(/\r$/, ''));
+          pos = end + 1;
         }
+        rest = bytes.slice(pos);
       }
     } catch (e) {
       this.onLog('Read error: ' + e.message);
@@ -376,8 +416,16 @@ class BoardLink {
   handleLine(line) {
     const cmd = this.pending;
     const pair = /^([a-z0-9_]+)=(.*)$/.exec(line);
+    const frame = /^\$frame (\d+) (\d+) (\d+) (\d+) (\d+)$/.exec(line);
 
-    if (cmd && (line === '$ok' || line === '$err'))
+    if (frame) {
+      const [capMode, width, height, stride, count] = frame.slice(1).map(Number);
+      let image = this.image;
+      if (!image || image.capMode !== capMode || image.width !== width || image.height !== height || image.stride !== stride)
+        image = this.image = { capMode, width, height, stride, data: new Uint8Array(height * stride) };
+      image.count = count;
+      this.frame = { image, y: 0, out: 0, lineLeft: 0, lit: 0, rep: 0, size: 0 };
+    } else if (cmd && (line === '$ok' || line === '$err'))
       this.finish(line === '$ok');
     else if (cmd && pair)
       cmd.values[pair[1]] = pair[2];
@@ -385,22 +433,71 @@ class BoardLink {
       this.onLog(line); // menu output or a late reply
   }
 
+  // Frame records: a skip byte (0..254: skip that many lines, then one line follows unless the last line is
+  // passed; 255: skip 255 lines), and the line in RLE: a control byte below 0x80 with (c + 1) literal bytes, or
+  // from 0x80 up with one byte repeated (c - 0x80 + 3) times. Gives the position after the bytes it used.
+  decodeFrame(bytes, pos) {
+    const f = this.frame;
+    const { data, height, stride } = f.image;
+
+    while (pos < bytes.length) {
+      const byte = bytes[pos++];
+      f.size++;
+
+      if (f.lineLeft === 0) {
+        f.y += byte;
+        if (byte !== 255 && f.y < height) {
+          f.out = f.y * stride;
+          f.lineLeft = stride;
+          f.y++;
+        }
+      } else if (f.lit) {
+        data[f.out++] = byte;
+        f.lit--;
+        f.lineLeft--;
+      } else if (f.rep) {
+        const n = Math.min(f.rep, f.lineLeft);
+        data.fill(byte, f.out, f.out + n);
+        f.out += n;
+        f.lineLeft -= n;
+        f.rep = 0;
+      } else if (byte < 0x80) {
+        f.lit = byte + 1;
+      } else {
+        f.rep = byte - 0x80 + 3;
+      }
+
+      if (f.lineLeft === 0 && f.y >= height) {
+        this.frame = null;
+        if (this.pending)
+          this.pending.frame = { ...f.image, size: f.size };
+        break;
+      }
+    }
+
+    return pos;
+  }
+
   finish(ok) {
     const cmd = this.pending;
 
     this.pending = null;
+    if (this.frame) { // a frame cut short by a timeout: its lines are not known
+      this.frame = null;
+      this.image = null;
+    }
     clearTimeout(cmd.timer);
-    cmd.resolve({ ok, values: cmd.values });
+    cmd.resolve({ ok, values: cmd.values, frame: cmd.frame });
   }
 
-  // Commands run one at a time; the promise gives { ok, values }
+  // Commands run one at a time; the promise gives { ok, values, frame }
   command(text, timeoutMs = 3000) {
     const run = () => new Promise((resolve) => {
       if (!this.port) {
         resolve({ ok: false, values: {} });
         return;
       }
-      this.pending = { values: {}, resolve, timer: 0 };
+      this.pending = { values: {}, frame: null, resolve, timer: 0 };
       this.pending.timer = setTimeout(() => {
         this.onLog('No reply to $' + text);
         this.finish(false);
@@ -433,6 +530,12 @@ const VIDEO_MODES = [
 // capture_mode_t order
 const CAPTURE_MODES = ['7 MHz RGBI', '3.5 MHz RGBI (DDR)', '14 MHz / 2 RGBI', '14 MHz mono'];
 
+// RGBI colors by the IRGB nibble
+const RGBI_COLORS = Array.from({ length: 16 }, (_, i) => {
+  const level = i & 8 ? 0xff : 0xcd;
+  return [i & 4 ? level : 0, i & 2 ? level : 0, i & 1 ? level : 0];
+});
+
 const POLL_MS = 1000;
 const LOG_LINES = 300;
 
@@ -444,6 +547,8 @@ const pendingSets = new Map(); // key -> value not sent yet (sliders send only t
 let sending = false;
 let polling = false;
 let dragging = null;
+let previewing = false;
+let previewLoop = false;
 
 function log(text) {
   const pre = $('#log');
@@ -478,6 +583,7 @@ function setup() {
 
   $('#connect').addEventListener('click', toggleConnection);
   $('#save').addEventListener('click', save);
+  $('#preview_run').addEventListener('click', () => (previewing ? stopPreview() : startPreview()));
 
   if (!BoardLink.supported()) {
     $('#unsupported').hidden = false;
@@ -644,6 +750,108 @@ function renderStats() {
   }));
 }
 
+// ---- screen capture ----
+
+// frames one after another, as fast as the USB port gives them; the board outputs black meanwhile to send faster
+async function startPreview() {
+  previewing = true;
+  $('#preview_run').textContent = 'Stop';
+  setVideoOff(true);
+  if (previewLoop) // the last request of a stopped preview is still on the way
+    return;
+  previewLoop = true;
+
+  let full = true; // the first frame, and after a lost one, has all lines
+  let frames = 0;
+  let bytes = 0;
+  let firstCount = null;
+  let since = performance.now();
+
+  while (previewing && link.connected) {
+    if (sending || pendingSets.size) { // settings go first
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
+    }
+
+    const reply = await link.command(full ? 'frame full' : 'frame', 5000);
+    full = !reply.ok || !reply.frame;
+    if (full)
+      continue;
+
+    const f = reply.frame;
+    drawFrame(f);
+
+    frames++;
+    bytes += f.size;
+    if (firstCount === null)
+      firstCount = f.count;
+
+    const now = performance.now();
+    const seconds = (now - since) / 1000;
+    if (seconds >= 1) {
+      // the board captures frame_count frames: the ones between those shown were skipped
+      const captured = (f.count - firstCount) / seconds;
+      $('#preview_info').textContent = `${f.width}x${f.height} · capture ${captured.toFixed(1)} fps · ` +
+        `shown ${(frames / seconds).toFixed(1)} fps · ${Math.round(bytes / frames)} bytes/frame`;
+      frames = 0;
+      bytes = 0;
+      firstCount = f.count;
+      since = now;
+    }
+  }
+
+  previewLoop = false;
+  if (previewing) // disconnected
+    stopPreview();
+}
+
+// the board turns the video back on by itself 2 s after the last frame
+function setVideoOff(off) {
+  if (link.connected)
+    link.command(`set video_off ${off ? 1 : 0}`);
+}
+
+function stopPreview() {
+  if (previewing)
+    setVideoOff(false);
+  previewing = false;
+  $('#preview_run').textContent = 'Start';
+  $('#preview_info').textContent = 'Stopped';
+}
+
+function drawFrame(frame) {
+  const canvas = $('#preview');
+  const mono = frame.capMode === 3;
+
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  // the mono pixel is half as wide
+  canvas.style.aspectRatio = `${mono ? frame.width / 2 : frame.width} / ${frame.height}`;
+
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(frame.width, frame.height);
+  const px = image.data;
+  let o = 0;
+
+  for (let y = 0; y < frame.height; y++) {
+    const row = y * frame.stride;
+    for (let x = 0; x < frame.width; x++) {
+      let rgb;
+      if (mono)
+        rgb = (frame.data[row + (x >> 3)] >> (7 - (x & 7))) & 1 ? RGBI_COLORS[15] : RGBI_COLORS[0];
+      else
+        rgb = RGBI_COLORS[(frame.data[row + (x >> 1)] >> ((x & 1) * 4)) & 0x0f];
+      px[o++] = rgb[0];
+      px[o++] = rgb[1];
+      px[o++] = rgb[2];
+      px[o++] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 // ---- connection ----
 
 async function toggleConnection() {
@@ -675,6 +883,7 @@ async function toggleConnection() {
 
 function onDisconnected() {
   log('Disconnected');
+  previewing = false;
   values = {};
   pendingSets.clear();
   $('#connect').textContent = 'Connect';

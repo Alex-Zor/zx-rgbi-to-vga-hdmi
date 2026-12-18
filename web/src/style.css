@@ -198,3 +198,20 @@ pre {
   background: #0f1113;
   font-size: 12px;
 }
+
+#preview {
+  display: block;
+  width: 100%;
+  max-width: 832px;
+  margin: 8px auto 0;
+  background: #000;
+  image-rendering: pixelated;
+}
+
+#preview_box {
+  grid-column: 1 / -1;
+}
+
+#preview_run {
+  min-width: 80px;
+}

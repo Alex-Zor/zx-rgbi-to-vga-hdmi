@@ -2,6 +2,8 @@
 
 extern video_out_type_t active_video_output;
 extern volatile bool video_output_blank;
+extern volatile bool video_output_hidden;
+extern uint64_t video_output_hidden_until;
 
 video_out_type_t detect_video_output_type();
 video_out_mode_t get_effective_video_out_mode();

@@ -212,7 +212,8 @@ static void __not_in_flash_func(dma_handler_dvi)()
     active_buf_idx = 0;
   }
 
-  if (video_output_blank)
+  // the hidden output still takes the buffers on the last line, so the capture keeps going
+  if (video_output_blank || (video_output_hidden && y != (video_mode.whole_frame - 1)))
   {
     scr_buffer = NULL;
     scr_buffer_prev = NULL;

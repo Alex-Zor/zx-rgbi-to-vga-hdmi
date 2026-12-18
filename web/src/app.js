@@ -17,6 +17,12 @@ const VIDEO_MODES = [
 // capture_mode_t order
 const CAPTURE_MODES = ['7 MHz RGBI', '3.5 MHz RGBI (DDR)', '14 MHz / 2 RGBI', '14 MHz mono'];
 
+// RGBI colors by the IRGB nibble
+const RGBI_COLORS = Array.from({ length: 16 }, (_, i) => {
+  const level = i & 8 ? 0xff : 0xcd;
+  return [i & 4 ? level : 0, i & 2 ? level : 0, i & 1 ? level : 0];
+});
+
 const POLL_MS = 1000;
 const LOG_LINES = 300;
 
@@ -28,6 +34,8 @@ const pendingSets = new Map(); // key -> value not sent yet (sliders send only t
 let sending = false;
 let polling = false;
 let dragging = null;
+let previewing = false;
+let previewLoop = false;
 
 function log(text) {
   const pre = $('#log');
@@ -62,6 +70,7 @@ function setup() {
 
   $('#connect').addEventListener('click', toggleConnection);
   $('#save').addEventListener('click', save);
+  $('#preview_run').addEventListener('click', () => (previewing ? stopPreview() : startPreview()));
 
   if (!BoardLink.supported()) {
     $('#unsupported').hidden = false;
@@ -228,6 +237,108 @@ function renderStats() {
   }));
 }
 
+// ---- screen capture ----
+
+// frames one after another, as fast as the USB port gives them; the board outputs black meanwhile to send faster
+async function startPreview() {
+  previewing = true;
+  $('#preview_run').textContent = 'Stop';
+  setVideoOff(true);
+  if (previewLoop) // the last request of a stopped preview is still on the way
+    return;
+  previewLoop = true;
+
+  let full = true; // the first frame, and after a lost one, has all lines
+  let frames = 0;
+  let bytes = 0;
+  let firstCount = null;
+  let since = performance.now();
+
+  while (previewing && link.connected) {
+    if (sending || pendingSets.size) { // settings go first
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
+    }
+
+    const reply = await link.command(full ? 'frame full' : 'frame', 5000);
+    full = !reply.ok || !reply.frame;
+    if (full)
+      continue;
+
+    const f = reply.frame;
+    drawFrame(f);
+
+    frames++;
+    bytes += f.size;
+    if (firstCount === null)
+      firstCount = f.count;
+
+    const now = performance.now();
+    const seconds = (now - since) / 1000;
+    if (seconds >= 1) {
+      // the board captures frame_count frames: the ones between those shown were skipped
+      const captured = (f.count - firstCount) / seconds;
+      $('#preview_info').textContent = `${f.width}x${f.height} · capture ${captured.toFixed(1)} fps · ` +
+        `shown ${(frames / seconds).toFixed(1)} fps · ${Math.round(bytes / frames)} bytes/frame`;
+      frames = 0;
+      bytes = 0;
+      firstCount = f.count;
+      since = now;
+    }
+  }
+
+  previewLoop = false;
+  if (previewing) // disconnected
+    stopPreview();
+}
+
+// the board turns the video back on by itself 2 s after the last frame
+function setVideoOff(off) {
+  if (link.connected)
+    link.command(`set video_off ${off ? 1 : 0}`);
+}
+
+function stopPreview() {
+  if (previewing)
+    setVideoOff(false);
+  previewing = false;
+  $('#preview_run').textContent = 'Start';
+  $('#preview_info').textContent = 'Stopped';
+}
+
+function drawFrame(frame) {
+  const canvas = $('#preview');
+  const mono = frame.capMode === 3;
+
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  // the mono pixel is half as wide
+  canvas.style.aspectRatio = `${mono ? frame.width / 2 : frame.width} / ${frame.height}`;
+
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(frame.width, frame.height);
+  const px = image.data;
+  let o = 0;
+
+  for (let y = 0; y < frame.height; y++) {
+    const row = y * frame.stride;
+    for (let x = 0; x < frame.width; x++) {
+      let rgb;
+      if (mono)
+        rgb = (frame.data[row + (x >> 3)] >> (7 - (x & 7))) & 1 ? RGBI_COLORS[15] : RGBI_COLORS[0];
+      else
+        rgb = RGBI_COLORS[(frame.data[row + (x >> 1)] >> ((x & 1) * 4)) & 0x0f];
+      px[o++] = rgb[0];
+      px[o++] = rgb[1];
+      px[o++] = rgb[2];
+      px[o++] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 // ---- connection ----
 
 async function toggleConnection() {
@@ -259,6 +370,7 @@ async function toggleConnection() {
 
 function onDisconnected() {
   log('Disconnected');
+  previewing = false;
   values = {};
   pendingSets.clear();
   $('#connect').textContent = 'Connect';

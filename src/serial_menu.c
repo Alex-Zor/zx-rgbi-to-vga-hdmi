@@ -37,8 +37,12 @@ uint32_t string_to_int(const char *value)
 
 // Machine protocol for host tools (e.g. a Web Serial page), one line per command, ended with '\n':
 //   $get                 settings and status as key=value lines
-//   $set <key> <value>   change a setting the way the menu keys do
+//   $set <key> <value>   change a setting the way the menu keys do (video_off 1: black output for a faster
+//                        $frame, not saved, back on 2 s after the last $frame)
 //   $save                save settings to flash
+//   $frame [full]        the next captured picture: a "$frame <cap_mode> <width> <height> <stride> <frame_count>"
+//                        line, then the lines changed since the last $frame (all of them with "full"),
+//                        see print_serial_frame; RGBI 2 pixels a byte (low nibble first, bits IRGB), mono 8 (MSB first)
 // The reply ends with a "$ok" or "$err" line. Commands are accepted in and out of the menu.
 static void print_serial_command_values()
 {
@@ -66,6 +70,7 @@ static void print_serial_command_values()
     printf("sd_v_sync=%d\n", settings.scandoubler_v_sync_pulse);
     printf("sd_v_negative=%d\n", (settings.scandoubler_sync_polarity & 0b10000000) ? 1 : 0);
     printf("sd_genlock_pos=%d\n", settings.scandoubler_genlock_pos);
+    printf("video_off=%d\n", video_output_hidden ? 1 : 0);
     printf("cap_mode=%d\n", active_capture_mode);
     printf("cap_freq=%lu\n", (unsigned long)measured_capture_freq_hz);
     printf("gl_frames=%lu\n", (unsigned long)scandoubler_stat_frames);
@@ -78,6 +83,140 @@ static void print_serial_command_values()
     printf("gl_period_us=%lu\n", (unsigned long)scandoubler_stat_period_us);
     printf("gl_target_lines=%ld\n", (long)scandoubler_stat_target_lines);
     printf("gl_trim=%ld\n", (long)scandoubler_clock_trim);
+}
+
+// $frame output, sent in blocks
+static uint8_t frame_out[1024];
+static int frame_out_len;
+
+// hash of each buffer line as it was last sent (the RGBI and the mono buffer have at most V_BUF_H lines)
+static uint32_t frame_line_hash[V_BUF_H];
+
+static void __not_in_flash_func(frame_put)(uint8_t byte)
+{
+    frame_out[frame_out_len++] = byte;
+
+    if (frame_out_len == sizeof(frame_out))
+    { // binary, so no CR is added before 0x0a bytes
+        stdio_put_string((const char *)frame_out, frame_out_len, false, false);
+        frame_out_len = 0;
+    }
+}
+
+static void __not_in_flash_func(frame_put_literals)(const uint8_t *src, uint32_t count)
+{
+    if (count == 0)
+        return;
+
+    frame_put(count - 1);
+    while (count--)
+        frame_put(*src++);
+}
+
+// RLE: a control byte below 0x80 is followed by (c + 1) literal bytes, a control byte from 0x80 up by one byte
+// that repeats (c - 0x80 + 3) times
+static void __not_in_flash_func(frame_put_rle)(const uint8_t *src, uint32_t size)
+{
+    uint32_t lit_start = 0;
+    uint32_t lit_count = 0;
+    uint32_t i = 0;
+
+    while (i < size)
+    {
+        uint32_t run = 1;
+
+        while (i + run < size && run < 130 && src[i + run] == src[i])
+            run++;
+
+        if (run >= 3)
+        {
+            frame_put_literals(&src[lit_start], lit_count);
+            lit_count = 0;
+            frame_put(0x80 | (run - 3));
+            frame_put(src[i]);
+            i += run;
+        }
+        else
+        {
+            if (lit_count == 0)
+                lit_start = i;
+
+            i++;
+            if (++lit_count == 128)
+            {
+                frame_put_literals(&src[lit_start], lit_count);
+                lit_count = 0;
+            }
+        }
+    }
+
+    frame_put_literals(&src[lit_start], lit_count);
+}
+
+// After the header line come records until all lines are passed: a skip byte, then one changed line in RLE.
+// Skip 0..254: that many unchanged lines, then the line (none once the skip reaches the last line);
+// skip 255: 255 unchanged lines, no line follows.
+static void __not_in_flash_func(print_serial_frame)(bool full)
+{
+    static uint8_t last_mode = 0xff;
+    static uint16_t last_stride;
+    static uint32_t last_frame;
+
+    bool is_mono = (active_capture_mode == CAP_MODE_MONO);
+    uint16_t width = is_mono ? MONO_BUF_W : rgbi_buf_w;
+    uint16_t height = is_mono ? MONO_BUF_H : rgbi_buf_h;
+    uint16_t stride = is_mono ? MONO_BUF_STRIDE : rgbi_buf_stride;
+
+    // a hidden output stays hidden while the host asks for frames
+    video_output_hidden_until = time_us_64() + 2000000;
+
+    // the next captured frame, unless there is none (no signal)
+    uint64_t wait_until = time_us_64() + 100000;
+    while (frame_count == last_frame && time_us_64() < wait_until)
+        tight_loop_contents();
+    last_frame = frame_count;
+
+    if (active_capture_mode != last_mode || stride != last_stride)
+        full = true;
+    last_mode = active_capture_mode;
+    last_stride = stride;
+
+    printf("$frame %d %u %u %u %lu\n", active_capture_mode, width, height, stride, (unsigned long)last_frame);
+
+    const uint8_t *buf = (const uint8_t *)get_v_buf_preview();
+    uint32_t skip = 0;
+
+    frame_out_len = 0;
+    for (uint16_t y = 0; y < height; y++)
+    {
+        const uint8_t *line = &buf[(uint32_t)y * stride];
+        const uint32_t *words = (const uint32_t *)line; // the strides are multiples of 4
+        uint32_t hash = 2166136261u; // FNV-1a over words
+
+        for (uint16_t x = 0; x < stride / 4; x++)
+            hash = (hash ^ words[x]) * 16777619u;
+
+        if (!full && hash == frame_line_hash[y])
+        {
+            skip++;
+            continue;
+        }
+
+        frame_line_hash[y] = hash;
+        for (; skip >= 255; skip -= 255)
+            frame_put(255);
+        frame_put(skip);
+        skip = 0;
+        frame_put_rle(line, stride);
+    }
+
+    for (; skip >= 255; skip -= 255)
+        frame_put(255);
+    if (skip)
+        frame_put(skip);
+
+    if (frame_out_len)
+        stdio_put_string((const char *)frame_out, frame_out_len, false, false);
 }
 
 static bool set_scandoubler_timing_value(const char *key, long value)
@@ -197,6 +336,11 @@ static bool set_serial_command_value(const char *key, long value)
     }
     else if (strcmp(key, "sync_mode") == 0 && is_flag)
         set_video_sync_mode(value);
+    else if (strcmp(key, "video_off") == 0 && is_flag)
+    { // not saved: back on 2 s after the last $frame
+        video_output_hidden_until = time_us_64() + 2000000;
+        video_output_hidden = value;
+    }
     else if (strcmp(key, "allow_512x192") == 0 && is_flag)
         settings.allow_512x192 = value;
     else if (strcmp(key, "pin_inv") == 0 && value >= 0 && value <= PIN_INVERSION_MASK)
@@ -256,6 +400,11 @@ static void handle_serial_command()
         char *end;
         long val = strtol(value, &end, 10);
         ok = (end != value) && set_serial_command_value(key, val);
+    }
+    else if (strcmp(line, "frame") == 0)
+    {
+        print_serial_frame(key && strcmp(key, "full") == 0);
+        ok = true;
     }
     else if (strcmp(line, "save") == 0)
     {
