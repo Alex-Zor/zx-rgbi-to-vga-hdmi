@@ -604,6 +604,7 @@ static void render_output_menu()
         "V FRONT",
         "V SYNC",
         "LAST LINE",
+        "OFF",
     };
     const char *current_mode_name = "UNKNOWN";
     bool sc = settings.scandoubler_mode; // the scandoubler outputs 576p@50 on VGA and DVI

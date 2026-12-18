@@ -229,9 +229,10 @@ function renderStats(isVga) {
   const longer = num('gl_longer');
   const period = num('gl_period_us');
   const trim = num('gl_trim');
+  const off = num('sd_genlock_pos') === 4; // no genlock: the steps are whole skipped and repeated frames
   const rows = [
     ['Frames', frames],
-    ['Shorter / longer frames', `${shorter} / ${longer}`],
+    [off ? 'Skipped / repeated frames' : 'Shorter / longer frames', `${shorter} / ${longer}`],
     ['Relocks', num('gl_relocks')],
     ['Phase error', `${num('gl_err_us') * 27} px (${num('gl_err_us')} us)`],
     ['Phase error min / max', `${num('gl_err_min_us') * 27} / ${num('gl_err_max_us') * 27} px`],
@@ -242,7 +243,7 @@ function renderStats(isVga) {
   ];
 
   if (frames)
-    rows.push(['Drift per 100 frames', `${Math.trunc(((shorter - longer) * 86400) / frames)} px`]);
+    rows.push(['Drift per 100 frames', `${Math.trunc(((shorter - longer) * (off ? num('gl_target_lines') : 1) * 86400) / frames)} px`]);
 
   $('#stats').replaceChildren(...rows.flatMap(([name, value]) => {
     const dt = document.createElement('dt');

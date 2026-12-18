@@ -70,7 +70,7 @@ static uint8_t *cap_dma_buf_addr[CAP_DMA_BUF_COUNT] __attribute__((aligned(CAP_D
 
 // DMA handler persistent state (file-scope for start_capture reset)
 static int cap_x_s;
-static int cap_y_s;
+volatile int cap_y_s; // capture line (below 0 after the V sync), read by the scandoubler output without genlock
 static uint cap_CS_idx_s;
 static uint8_t cap_pix8_s;
 static uint16_t cap_acc_s;

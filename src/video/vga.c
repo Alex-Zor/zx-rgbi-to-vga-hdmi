@@ -345,7 +345,7 @@ void __not_in_flash_func(scandoubler_frame_setup)(scandoubler_frame_t *frame, in
     rem_line = video_mode.v_visible_area - removed;
     break;
 
-  default: // GENLOCK_V_FRONT_PORCH, GENLOCK_CLOCK (relock lines only)
+  default: // GENLOCK_V_FRONT_PORCH, GENLOCK_CLOCK (relock lines only), GENLOCK_OFF (no correction lines)
     if (removed > v_sync_start - video_mode.v_visible_area)
       removed = v_sync_start - video_mode.v_visible_area;
     ins_line = v_sync_start - 1;
@@ -372,6 +372,15 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
   }
 
   scandoubler_target_lines = scandoubler_nominal_lines(scandoubler_target_lines, period_us);
+
+  if (settings.scandoubler_genlock_pos == GENLOCK_OFF)
+  { // constant frame and pixel clock: the capture buffers take the drift of the input (see get_v_buf_out_pair)
+    scandoubler_stat_frame(err_us, period_us, scandoubler_target_lines);
+    vga_whole_frame = (uint16_t)scandoubler_target_lines;
+    scandoubler_clock_trim = 0;
+    vga_scandoubler_set_clkdiv(0);
+    return;
+  }
 
   if (err_us > 512 || err_us < -512)
   {

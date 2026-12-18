@@ -89,8 +89,8 @@ typedef enum video_out_mode_t
 
 #define VIDEO_MODE_DVI_MAX MODE_720x576_50Hz
 
-// scandoubler genlock: by the pixel clock (the line length on DVI), or where the correction lines (frame length
-// changes) are placed
+// scandoubler genlock: by the pixel clock (the line length on DVI), where the correction lines (frame length
+// changes) are placed, or none
 typedef enum genlock_pos_t
 {
   GENLOCK_POS_MIN,
@@ -98,7 +98,8 @@ typedef enum genlock_pos_t
   GENLOCK_V_FRONT_PORCH,
   GENLOCK_V_SYNC,
   GENLOCK_LAST_ACTIVE_LINE,
-  GENLOCK_POS_MAX = GENLOCK_LAST_ACTIVE_LINE,
+  GENLOCK_OFF, // constant output timing: a frame is repeated or skipped when the input drifts by a frame
+  GENLOCK_POS_MAX = GENLOCK_OFF,
 } genlock_pos_t;
 
 // frame blend (RGBI): how the current and the previous frame are shown together

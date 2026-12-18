@@ -735,8 +735,8 @@ void print_scandoubler_timing()
     printf("  Scandoubler V front porch ... %d\n", settings.scandoubler_v_front_porch);
     printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
 
-    // genlock by the pixel clock (the line length on DVI), or where its frame length changes go (genlock_pos_t order)
-    static const char *genlock_pos_names[] = {"pixel clock", "V front porch lines", "V sync lines", "last active line"};
+    // genlock by the pixel clock (the line length on DVI), where its frame length changes go, or none (genlock_pos_t order)
+    static const char *genlock_pos_names[] = {"pixel clock", "V front porch lines", "V sync lines", "last active line", "off (frame repeat or skip)"};
     bool line_length = (settings.scandoubler_genlock_pos == GENLOCK_CLOCK && active_video_output == DVI);
     printf("  Scandoubler genlock ......... %s\n", line_length ? "line length" : genlock_pos_names[settings.scandoubler_genlock_pos]);
 }
@@ -745,11 +745,17 @@ void print_scandoubler_stats()
 {
     // phase error in output pixels: 27 px per us; one frame length step = one 864-pixel line
     // drift > 0: output frame is longer than the input frame (corrected by shorter frames)
+    // without genlock the steps are whole frames: skipped (shorter) and repeated (longer) ones
+    bool genlock_off = (settings.scandoubler_genlock_pos == GENLOCK_OFF);
     uint32_t frames = scandoubler_stat_frames;
     int32_t steps = (int32_t)scandoubler_stat_shorter - (int32_t)scandoubler_stat_longer;
 
+    if (genlock_off)
+        steps *= scandoubler_stat_target_lines;
+
     printf("  Genlock frames .............. %lu\n", (unsigned long)frames);
-    printf("  Shorter / longer frames ..... %lu / %lu\n", (unsigned long)scandoubler_stat_shorter, (unsigned long)scandoubler_stat_longer);
+    printf(genlock_off ? "  Skipped / repeated frames ... %lu / %lu\n" : "  Shorter / longer frames ..... %lu / %lu\n",
+           (unsigned long)scandoubler_stat_shorter, (unsigned long)scandoubler_stat_longer);
     printf("  Relocks ..................... %lu\n", (unsigned long)scandoubler_stat_relocks);
     printf("  Phase error ................. %ld px (%ld us)\n", (long)scandoubler_stat_err_us * 27, (long)scandoubler_stat_err_us);
     printf("  Phase error min / max ....... %ld / %ld px\n", (long)scandoubler_stat_err_min_us * 27, (long)scandoubler_stat_err_max_us * 27);
