@@ -317,13 +317,13 @@ void osd_menu_update()
             else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
             {                                // Output submenu selection
                 uint8_t back_item_index = 6; // 7 items (mode, scanlines, scandoubler, genlock, buffering, frame blend, back)
-                bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
+                bool sc = settings.scandoubler_mode; // the scandoubler outputs 576p@50 on VGA and DVI
 
                 if (osd_menu_state.selected_item == back_item_index)
                 { // Back to Main
                     menu_changed = osd_menu_go_back();
                 }
-                else if (osd_menu_state.selected_item == 0 && !sc_vga)
+                else if (osd_menu_state.selected_item == 0 && !sc)
                 { // Video mode selection - enter/exit tuning mode
                     if (osd_menu_state.tuning_mode)
                     { // Exit tuning mode and apply video mode change
@@ -372,25 +372,22 @@ void osd_menu_update()
                     }
                 }
                 else if (osd_menu_state.selected_item == 2)
-                { // True line scandoubler - VGA 576p@50 genlock toggle
-                    if (settings.video_out_type == VGA)
-                    {
-                        volatile uint8_t *raw_sc = (volatile uint8_t *)&settings.scandoubler_mode;
-                        uint8_t next_sc = (*raw_sc == 0) ? 1 : 0;
-                        *raw_sc = next_sc;
-                        apply_scandoubler_mode(next_sc != 0);
-                        osd_state.needs_redraw = true;
-                        menu_changed = true;
-                    }
+                { // True line scandoubler - 576p@50 genlock toggle
+                    volatile uint8_t *raw_sc = (volatile uint8_t *)&settings.scandoubler_mode;
+                    uint8_t next_sc = (*raw_sc == 0) ? 1 : 0;
+                    *raw_sc = next_sc;
+                    apply_scandoubler_mode(next_sc != 0);
+                    osd_state.needs_redraw = true;
+                    menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 3 && sc_vga)
+                else if (osd_menu_state.selected_item == 3 && sc)
                 { // Genlock mode - cycle (read by the output every frame, no restart)
                     genlock_pos_t pos = settings.scandoubler_genlock_pos;
                     settings.scandoubler_genlock_pos = (pos >= SCANDOUBLER_GENLOCK_POS_MAX) ? SCANDOUBLER_GENLOCK_POS_MIN : pos + 1;
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 4 && !sc_vga)
+                else if (osd_menu_state.selected_item == 4 && !sc)
                 { // Buffering - toggle between X1 and X3
                     settings.buffering_mode = !settings.buffering_mode;
                     extern void set_buffering_mode(bool);
@@ -609,7 +606,7 @@ static void render_output_menu()
         "LAST LINE",
     };
     const char *current_mode_name = "UNKNOWN";
-    bool sc_vga = (settings.video_out_type == VGA && settings.scandoubler_mode);
+    bool sc = settings.scandoubler_mode; // the scandoubler outputs 576p@50 on VGA and DVI
 
     for (int i = 0; i < 7; i++)
     {
@@ -617,7 +614,7 @@ static void render_output_menu()
         uint8_t color = OSD_COLOR_TEXT;
         uint8_t fg_color, bg_color;
 
-        if (i == 0 && sc_vga)
+        if (i == 0 && sc)
             color = OSD_COLOR_DIMMED;
         else if (i == 1)
         {
@@ -633,20 +630,18 @@ static void render_output_menu()
 #endif
             }
         }
-        else if (i == 2 && settings.video_out_type == DVI)
+        else if (i == 3 && !sc)
             color = OSD_COLOR_DIMMED;
-        else if (i == 3 && !sc_vga)
-            color = OSD_COLOR_DIMMED;
-        else if (i == 4 && sc_vga)
+        else if (i == 4 && sc)
             color = OSD_COLOR_DIMMED;
         else if (i == 5 && active_capture_mode == CAP_MODE_MONO)
             color = OSD_COLOR_DIMMED;
 
-        menu_item_colors(i == osd_menu_state.selected_item, i == 0 && !sc_vga && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
+        menu_item_colors(i == osd_menu_state.selected_item, i == 0 && !sc && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
 
         if (i == 0)
         {
-            if (sc_vga)
+            if (sc)
                 current_mode_name = "576P@50 GENLOCK";
             else if (settings.video_out_type == DVI)
             {
@@ -680,7 +675,8 @@ static void render_output_menu()
         else if (i == 2)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANDOUBLER", settings.scandoubler_mode ? "ON" : "OFF");
         else if (i == 3)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "GENLOCK", genlock_pos_names[settings.scandoubler_genlock_pos]);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "GENLOCK",
+                            (settings.scandoubler_genlock_pos == GENLOCK_CLOCK && settings.video_out_type == DVI) ? "LINE LEN" : genlock_pos_names[settings.scandoubler_genlock_pos]);
         else if (i == 4)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
         else if (i == 5)
@@ -688,7 +684,7 @@ static void render_output_menu()
         else if (i == 6)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
-        if (i == 0 && !sc_vga && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
+        if (i == 0 && !sc && i == osd_menu_state.selected_item && osd_menu_state.tuning_mode)
             osd_text_set_char(row, 1, '>', fg_color, bg_color);
     }
 }

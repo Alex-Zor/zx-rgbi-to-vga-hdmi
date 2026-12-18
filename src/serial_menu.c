@@ -263,7 +263,7 @@ static bool set_scandoubler_timing_value(const char *key, long value)
     settings.scandoubler_sync_polarity = sd.scandoubler_sync_polarity;
 
     // restart the output so the new sync timing takes effect
-    if (active_video_output == VGA && settings.scandoubler_mode)
+    if (settings.scandoubler_mode)
     {
         stop_video_output();
         start_video_output(active_video_output);
@@ -327,7 +327,7 @@ static bool set_serial_command_value(const char *key, long value)
         settings.buffering_mode = value;
         set_buffering_mode(settings.buffering_mode);
     }
-    else if (strcmp(key, "scandoubler") == 0 && is_flag && is_vga)
+    else if (strcmp(key, "scandoubler") == 0 && is_flag)
         apply_scandoubler_mode(value);
     else if (strcmp(key, "frame_blend") == 0 && value >= FRAME_BLEND_MIN && value <= FRAME_BLEND_MAX)
     {
@@ -446,8 +446,8 @@ void print_main_menu()
         printf("  s   set scanlines mode\n");
 
     printf("  b   set buffering mode\n");
-    printf("  l   toggle line scandoubler mode (VGA)\n");
-    printf("  g   set scandoubler sync timing (VGA)\n");
+    printf("  l   toggle line scandoubler mode\n");
+    printf("  g   set scandoubler sync timing\n");
     printf("  f   set frame blend mode (RGBI)\n");
     printf("  y   toggle video sync mode (composite/separate)\n");
     printf("  x   toggle allow 512x192 mono at 14 MHz\n");
@@ -544,7 +544,7 @@ void print_image_tuning_menu()
 
 void print_scandoubler_timing_menu()
 {
-    printf("\n      * Scandoubler sync timing (VGA) *\n\n");
+    printf("\n      * Scandoubler sync timing *\n\n");
 
     printf("  j   shift image LEFT  (H front porch +2)\n");
     printf("  l   shift image RIGHT (H front porch -2)\n");
@@ -672,7 +672,7 @@ void print_frame_blend_mode()
 
 void print_scandoubler_mode()
 {
-    printf("  Line scandoubler (VGA) ...... ");
+    printf("  Line scandoubler ............ ");
     printf("%s\n", settings.scandoubler_mode ? "enabled" : "disabled");
 }
 
@@ -735,9 +735,10 @@ void print_scandoubler_timing()
     printf("  Scandoubler V front porch ... %d\n", settings.scandoubler_v_front_porch);
     printf("  Scandoubler V sync .......... %d (%s)\n", settings.scandoubler_v_sync_pulse, (settings.scandoubler_sync_polarity & 0b10000000) ? "negative" : "positive");
 
-    // genlock by the pixel clock, or where its frame length changes go (genlock_pos_t order)
+    // genlock by the pixel clock (the line length on DVI), or where its frame length changes go (genlock_pos_t order)
     static const char *genlock_pos_names[] = {"pixel clock", "V front porch lines", "V sync lines", "last active line"};
-    printf("  Scandoubler genlock ......... %s\n", genlock_pos_names[settings.scandoubler_genlock_pos]);
+    bool line_length = (settings.scandoubler_genlock_pos == GENLOCK_CLOCK && active_video_output == DVI);
+    printf("  Scandoubler genlock ......... %s\n", line_length ? "line length" : genlock_pos_names[settings.scandoubler_genlock_pos]);
 }
 
 void print_scandoubler_stats()
@@ -757,7 +758,10 @@ void print_scandoubler_stats()
     uint32_t period_us = scandoubler_stat_period_us;
     printf("  Input frame ................. %lu us (%lu.%02lu lines)\n", (unsigned long)period_us, (unsigned long)(period_us / 32), (unsigned long)((period_us % 32) * 100 / 32));
     printf("  Nominal frame ............... %ld lines\n", (long)scandoubler_stat_target_lines);
-    printf("  Pixel clock trim ............ %+ld/256\n", (long)scandoubler_clock_trim);
+    if (active_video_output == DVI)
+        printf("  Line length trim ............ %+ld lines of 4 px a frame\n", (long)scandoubler_clock_trim);
+    else
+        printf("  Pixel clock trim ............ %+ld/256\n", (long)scandoubler_clock_trim);
 
     if (frames)
         printf("  Drift per 100 frames ........ %ld px\n", (long)((int64_t)steps * 86400 / frames));
@@ -1092,8 +1096,7 @@ void handle_serial_menu()
         }
 
         case 'l':
-            if (settings.video_out_type == VGA)
-                apply_scandoubler_mode(!settings.scandoubler_mode);
+            apply_scandoubler_mode(!settings.scandoubler_mode);
             print_scandoubler_mode();
             inchar = 0;
             break;
@@ -1302,7 +1305,7 @@ void handle_serial_menu()
                     genlock_pos != settings.scandoubler_genlock_pos)
                 {
                     // restart the output so the new sync timing takes effect
-                    if (active_video_output == VGA && settings.scandoubler_mode)
+                    if (settings.scandoubler_mode)
                     {
                         stop_video_output();
                         start_video_output(active_video_output);

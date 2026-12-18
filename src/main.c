@@ -128,7 +128,7 @@ void setup()
   active_video_output = settings.video_out_type;
 
   set_buffering_mode(settings.buffering_mode);
-  set_scandoubler_mode(settings.scandoubler_mode && (settings.video_out_type == VGA));
+  set_scandoubler_mode(settings.scandoubler_mode);
   set_frame_blend_mode(settings.frame_blend);
 
   // Initialize LED before video output so WS2812 PIO program claims offset 0 on PIO0

@@ -32,7 +32,7 @@
       <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
     </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
-    <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
+    <label class="row"><span>Line scandoubler</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
     <label class="row"><span>Buffering x3</span><input type="checkbox" data-key="buffering"></label>
     <label class="row"><span>Frame blend (RGBI)</span>
@@ -72,7 +72,7 @@
   </section>
 
   <section id="sd_timing">
-    <h2>Scandoubler sync (VGA)</h2>
+    <h2>Scandoubler sync</h2>
     <div class="row"><span>H front porch</span><input type="range" data-key="sd_h_front_porch" min="2" max="128" step="2"></div>
     <div class="row"><span>H sync</span><input type="range" data-key="sd_h_sync" min="8" max="128" step="2"></div>
     <label class="row"><span>H sync negative</span><input type="checkbox" data-key="sd_h_negative"></label>
@@ -81,7 +81,7 @@
     <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
     <label class="row"><span>Genlock</span>
       <select data-key="sd_genlock_pos">
-        <option value="0">pixel clock</option>
+        <option value="0">pixel clock (VGA) / line length (HDMI)</option>
         <option value="1">V front porch lines</option>
         <option value="2">V sync lines</option>
         <option value="3">last active line</option>
