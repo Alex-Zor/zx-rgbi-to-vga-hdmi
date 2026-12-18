@@ -221,10 +221,13 @@ void *__not_in_flash_func(get_v_buf_in)()
 // Buffer with the last captured frame for a host preview, without the side effects of get_v_buf_out()
 void *get_v_buf_preview()
 {
+  if (scandoubler_active)
+    return v_bufs[scandoubler_blend_active ? (sc_buf_in_idx ^ 1) : sc_buf_in_idx];
+
   if (frame_blend_active)
     return v_bufs[blend_cap_latest];
 
-  if (scandoubler_active || !buffering_mode || first_frame)
+  if (!buffering_mode || first_frame)
     return v_bufs[0];
 
   return v_bufs[v_buf_out_idx];
