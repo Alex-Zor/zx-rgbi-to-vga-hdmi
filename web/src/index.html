@@ -10,7 +10,11 @@
 <header>
   <h1>ZX RGB(I) to VGA/HDMI</h1>
   <div id="device" class="muted">Not connected</div>
+  <div id="message" class="muted"></div>
+  <button id="preview_run" class="primary" disabled>Start</button>
+  <div id="preview_info" class="muted"></div>
   <div class="actions">
+    <button id="settings_toggle">Settings ▴</button>
     <button id="save" disabled>Save to flash</button>
     <button id="connect" class="primary">Connect</button>
   </div>
@@ -20,9 +24,13 @@
   This browser has no Web Serial. Open the page in Chrome or Edge on a desktop computer.
 </p>
 
+<div id="settings_box">
 <main id="panels" class="disabled">
   <section>
     <h2>Output</h2>
+    <label class="row"><span>Video output</span>
+      <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
+    </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
     <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
@@ -86,11 +94,11 @@
     <dl id="stats"></dl>
   </section>
 </main>
+</div>
 
-<details id="log_box">
-  <summary>Serial log</summary>
-  <pre id="log"></pre>
-</details>
+<section id="preview_box">
+  <canvas id="preview" width="416" height="304"></canvas>
+</section>
 
 <script src="serial.js"></script>
 <script src="app.js"></script>
