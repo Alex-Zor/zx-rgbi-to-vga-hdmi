@@ -17,13 +17,24 @@ node web/build.mjs
 
 ## Serial protocol
 
-The firmware accepts one command per line, started with `$` and ended with `\n`, in and out of the serial menu:
+The firmware accepts one command per line, started with `$` and ended with `\n`:
 
 | Command | Reply |
 |---|---|
-| `$get` | settings and status as `key=value` lines |
-| `$set <key> <value>` | changes a setting with the same limits as the menu keys |
+| `$get` | settings and status as `key=value` lines, and what the page needs to show them (below) |
+| `$set <key> <value>` | changes a setting |
 | `$save` | saves the settings to flash |
 | `$frame [full]` | the next captured picture: the lines changed since the last `$frame` (all with `full`), see `print_serial_frame()` |
 
 Every reply ends with a `$ok` or `$err` line. The keys are listed in `print_serial_command_values()` in `src/serial_menu.c`.
+
+The page keeps no lists of modes: `$get` also gives
+
+| Line | Meaning |
+|---|---|
+| `<key>.opts=<value>=<name>\|...` | the choices of a list setting that can be chosen now |
+| `<key>.range=<min>,<max>,<step>` | the limits of a numeric setting |
+| `off=<key>,...` | the settings that have no effect now (shown dimmed) |
+| `stat.<name>=<text>` | scandoubler genlock statistics, shown as they come |
+
+The lists are in `src/options.c`, shared with the OSD menu. A new mode there needs no change of the page.

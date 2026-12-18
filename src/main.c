@@ -13,6 +13,7 @@
 
 #include "g_config.h"
 #include "led.h"
+#include "options.h"
 #include "rgb_capture.h"
 #include "settings.h"
 #include "v_buf.h"
@@ -101,12 +102,11 @@ static void handle_bootsel_button(void)
     }
     else
     {
-      static const char *blend_msgs[] = {"FRAME BLEND: OFF", "FRAME BLEND: MIX", "FRAME BLEND: MIX 3:1", "FRAME BLEND: LINES", "FRAME BLEND: LINES 3:1", "FRAME BLEND: DOTS", "FRAME BLEND: DOTS 3:1", "FRAME BLEND: PATTERN"};
-      const char *msg;
+      char msg[26];
       if (active_capture_mode == CAP_MODE_MONO)
-        msg = "BLEND N/A (14M MONO)";
+        snprintf(msg, sizeof(msg), "BLEND N/A (14M MONO)");
       else
-        msg = (frame_blend_active || scandoubler_blend_active) ? blend_msgs[settings.frame_blend] : blend_msgs[FRAME_BLEND_OFF];
+        snprintf(msg, sizeof(msg), "FRAME BLEND: %s", option_osd_name(OPTIONS_FRAME_BLEND, frame_blend_shown(settings.frame_blend)));
       osd_show_status_banner(msg);
     }
   }

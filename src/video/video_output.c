@@ -9,6 +9,7 @@
 #include "g_config.h"
 #include "video_output.h"
 #include "dvi.h"
+#include "options.h"
 #include "v_buf.h"
 #include "vga.h"
 
@@ -221,11 +222,10 @@ void apply_frame_blend_mode(bool enabled)
   __dmb();
 }
 
-// next frame blend mode for the menus: MIX 3:1 only on VGA, LINES and DOTS only with the VGA scandoubler
+// next frame blend mode for the menus, of those the current output can do (see frame_blend_shown)
 uint8_t next_frame_blend_mode(uint8_t mode)
 {
-  uint8_t max = (active_video_output != VGA) ? FRAME_BLEND_MIX : (scandoubler_active ? FRAME_BLEND_MAX : FRAME_BLEND_MIX_3_1);
-  return (mode >= max) ? FRAME_BLEND_OFF : mode + 1;
+  return option_step(OPTIONS_FRAME_BLEND, frame_blend_shown(mode), 1);
 }
 
 void apply_scandoubler_mode(bool enabled)

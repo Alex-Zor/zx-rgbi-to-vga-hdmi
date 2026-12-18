@@ -1,5 +1,6 @@
 // Web Serial link to the board's machine protocol (see src/serial_menu.c):
-//   "$get\n", "$set <key> <value>\n", "$save\n" -> key=value lines, then "$ok" or "$err"
+//   "$get\n", "$set <key> <value>\n", "$save\n" -> key=value lines, then "$ok" or "$err"; besides the values
+//   "$get" gives "<key>.opts", "<key>.range", "off" and "stat.<name>" lines (see render in app.js)
 //   "$frame [full]\n" -> a "$frame <cap_mode> <width> <height> <stride> <frame_count>" line, the changed lines
 //   (see decodeFrame), then "$ok"
 class BoardLink {
@@ -103,7 +104,7 @@ class BoardLink {
 
   handleLine(line) {
     const cmd = this.pending;
-    const pair = /^([a-z0-9_]+)=(.*)$/.exec(line);
+    const pair = /^([^=$][^=]*)=(.*)$/.exec(line);
     const frame = /^\$frame (\d+) (\d+) (\d+) (\d+) (\d+)$/.exec(line);
 
     if (frame) {
@@ -118,7 +119,7 @@ class BoardLink {
     else if (cmd && pair)
       cmd.values[pair[1]] = pair[2];
     else if (line.trim())
-      this.onLog(line); // menu output or a late reply
+      this.onLog(line); // a late reply
   }
 
   // Frame records: a skip byte (0..254: skip that many lines, then one line follows unless the last line is

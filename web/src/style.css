@@ -49,6 +49,15 @@ h2 {
   gap: 8px;
 }
 
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 button {
   padding: 6px 14px;
   border: 1px solid var(--line);
