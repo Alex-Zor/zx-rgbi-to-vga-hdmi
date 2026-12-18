@@ -2,6 +2,22 @@
 
 A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spectrum and compatible retro computers** (ZX Spectrum 48K/128K/+2/+3, Pentagon, Scorpion, Profi, ATM Turbo, etc.), running on the **RP2040 Zero** and built with the native **Raspberry Pi Pico SDK** (`v2.3.1`) and **CMake**.
 
+## Version 0.2 — Changelog
+
+- **Quick Frame Blend Toggle**: Added instant frame blend mode on/off switching via the onboard **BOOT button**, no need to open the OSD menu.
+- Various bugfixes and stability improvements.
+
+- **14 December 2026 Added new (by HRDY)**
+- Improved Scandoubler — enhanced stability and video output quality.
+- Add Web Interface — added new configuration options for easier parameter tuning.
+- Other Improvements — minor bug fixes and code optimizations.
+
+- **18 December 2026 Added new (by HRDY)**
+- VGA Scandoubler — added pixel clock genlock and frame blend modes for smoother video output.
+- HDMI Scandoubler — added line length genlock support for improved synchronization.
+- Web Interface — added an HDMI/VGA output switch and **screen capture over USB serial**.
+---
+
 > **License & Derivative Work Notice:** This project is free software licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for full derivative attribution and modification details.
 
 ---
@@ -36,17 +52,6 @@ A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spec
 - **On-Screen Display (OSD) Menu**: 3-button local interface (`UP`, `DOWN`, `SEL`) overlaid directly on the video output with live status bar showing the active capture mode.
 - **USB Serial Terminal Menu**: Headless text-based configuration interface over USB CDC.
 - **CRC-32 Protected Flash Storage**: All video, sync, shift, delay, and inversion settings are validated by CRC-32 and stored in flash memory.
-
----
-
-## Version 0.2 — Changelog
-
-- **Quick Frame Blend Toggle**: Added instant frame blend mode on/off switching via the onboard **BOOT button**, no need to open the OSD menu.
-- Various bugfixes and stability improvements.
-- **14 December 2026 New (by HRDY)**
-- Improved Scandoubler — enhanced stability and video output quality.
-- Add Web Interface — added new configuration options for easier parameter tuning.
-- Other Improvements — minor bug fixes and code optimizations.
 
 ---
 
