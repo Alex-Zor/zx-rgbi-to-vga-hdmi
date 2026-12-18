@@ -1,6 +1,6 @@
 // Configuration page: shows the board settings and sends changes as $set commands
 
-const OUTPUT_TYPES = ['DVI', 'VGA'];
+const OUTPUT_TYPES = ['HDMI', 'VGA'];
 
 // video_out_mode_t order (src/g_config.h); DVI offers the first two, VGA all but 720x576
 const VIDEO_MODES = [

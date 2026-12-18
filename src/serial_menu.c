@@ -144,7 +144,24 @@ static bool set_serial_command_value(const char *key, long value)
     if (strncmp(key, "sd_", 3) == 0)
         return set_scandoubler_timing_value(key, value);
 
-    if (strcmp(key, "mode") == 0 && value >= VIDEO_OUT_MODE_MIN && value <= VIDEO_OUT_MODE_MAX &&
+    if (strcmp(key, "out_type") == 0 && value >= OUTPUT_TYPE_MIN && value <= OUTPUT_TYPE_MAX)
+    { // same as the menu "o" keys: the new output starts in the default mode
+        if (value != settings.video_out_type)
+        {
+            settings.video_out_type = value;
+            settings.video_out_mode = VIDEO_OUT_MODE_DEF;
+
+            if (active_video_output != settings.video_out_type)
+            {
+                stop_video_output();
+                // Update the horizontal and vertical shift values for the new video mode
+                settings.shX = video_modes[settings.video_out_mode]->shX;
+                settings.shY = video_modes[settings.video_out_mode]->shY;
+                start_video_output(settings.video_out_type);
+            }
+        }
+    }
+    else if (strcmp(key, "mode") == 0 && value >= VIDEO_OUT_MODE_MIN && value <= VIDEO_OUT_MODE_MAX &&
         (is_vga ? value != MODE_720x576_50Hz : value <= VIDEO_MODE_DVI_MAX))
     {
         if (value != settings.video_out_mode)

@@ -224,6 +224,9 @@ pre {
 <main id="panels" class="disabled">
   <section>
     <h2>Output</h2>
+    <label class="row"><span>Video output</span>
+      <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
+    </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
     <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
@@ -413,7 +416,7 @@ class BoardLink {
 <script>
 // Configuration page: shows the board settings and sends changes as $set commands
 
-const OUTPUT_TYPES = ['DVI', 'VGA'];
+const OUTPUT_TYPES = ['HDMI', 'VGA'];
 
 // video_out_mode_t order (src/g_config.h); DVI offers the first two, VGA all but 720x576
 const VIDEO_MODES = [
