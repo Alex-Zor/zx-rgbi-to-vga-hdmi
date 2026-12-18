@@ -228,7 +228,7 @@ dd {
       <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
     </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
-    <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
+    <label class="row"><span>Line scandoubler</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
     <label class="row"><span>Buffering x3</span><input type="checkbox" data-key="buffering"></label>
     <label class="row"><span>Frame blend (RGBI)</span>
@@ -268,7 +268,7 @@ dd {
   </section>
 
   <section id="sd_timing">
-    <h2>Scandoubler sync (VGA)</h2>
+    <h2>Scandoubler sync</h2>
     <div class="row"><span>H front porch</span><input type="range" data-key="sd_h_front_porch" min="2" max="128" step="2"></div>
     <div class="row"><span>H sync</span><input type="range" data-key="sd_h_sync" min="8" max="128" step="2"></div>
     <label class="row"><span>H sync negative</span><input type="checkbox" data-key="sd_h_negative"></label>
@@ -277,7 +277,7 @@ dd {
     <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
     <label class="row"><span>Genlock</span>
       <select data-key="sd_genlock_pos">
-        <option value="0">pixel clock</option>
+        <option value="0">pixel clock (VGA) / line length (HDMI)</option>
         <option value="1">V front porch lines</option>
         <option value="2">V sync lines</option>
         <option value="3">last active line</option>
@@ -674,7 +674,7 @@ async function poll() {
 
 function render() {
   const isVga = num('out_type') === 1;
-  const sc = isVga && num('scandoubler') === 1;
+  const sc = num('scandoubler') === 1;
   const mono = num('cap_mode') === 3;
 
   $('#device').textContent = `FW ${values.fw} · ${OUTPUT_TYPES[num('out_type')]} · ` +
@@ -709,15 +709,13 @@ function render() {
 
   // the same items the OSD dims
   dim('mode', sc); // the scandoubler always outputs 576p @50Hz
-  dim('scandoubler', !isVga);
   dim('scanlines', !isVga);
   dim('buffering', sc);
   dim('frame_blend', mono);
-  $('#sd_timing').classList.toggle('off', !isVga);
   $('#sd_stats').hidden = !sc;
 
   if (sc)
-    renderStats();
+    renderStats(isVga);
 }
 
 function dim(key, off) {
@@ -725,7 +723,7 @@ function dim(key, off) {
 }
 
 // same figures as the serial menu "g" -> "c" (27 output pixels per us, 32 us per line)
-function renderStats() {
+function renderStats(isVga) {
   const frames = num('gl_frames');
   const shorter = num('gl_shorter');
   const longer = num('gl_longer');
@@ -739,7 +737,8 @@ function renderStats() {
     ['Phase error min / max', `${num('gl_err_min_us') * 27} / ${num('gl_err_max_us') * 27} px`],
     ['Input frame', `${period} us (${(period / 32).toFixed(2)} lines)`],
     ['Nominal frame', `${num('gl_target_lines')} lines`],
-    ['Pixel clock trim', `${trim >= 0 ? '+' : ''}${trim}/256`],
+    isVga ? ['Pixel clock trim', `${trim >= 0 ? '+' : ''}${trim}/256`]
+      : ['Line length trim', `${trim >= 0 ? '+' : ''}${trim} lines of 4 px a frame`],
   ];
 
   if (frames)

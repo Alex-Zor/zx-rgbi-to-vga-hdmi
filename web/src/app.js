@@ -174,7 +174,7 @@ async function poll() {
 
 function render() {
   const isVga = num('out_type') === 1;
-  const sc = isVga && num('scandoubler') === 1;
+  const sc = num('scandoubler') === 1;
   const mono = num('cap_mode') === 3;
 
   $('#device').textContent = `FW ${values.fw} · ${OUTPUT_TYPES[num('out_type')]} · ` +
@@ -209,15 +209,13 @@ function render() {
 
   // the same items the OSD dims
   dim('mode', sc); // the scandoubler always outputs 576p @50Hz
-  dim('scandoubler', !isVga);
   dim('scanlines', !isVga);
   dim('buffering', sc);
   dim('frame_blend', mono);
-  $('#sd_timing').classList.toggle('off', !isVga);
   $('#sd_stats').hidden = !sc;
 
   if (sc)
-    renderStats();
+    renderStats(isVga);
 }
 
 function dim(key, off) {
@@ -225,7 +223,7 @@ function dim(key, off) {
 }
 
 // same figures as the serial menu "g" -> "c" (27 output pixels per us, 32 us per line)
-function renderStats() {
+function renderStats(isVga) {
   const frames = num('gl_frames');
   const shorter = num('gl_shorter');
   const longer = num('gl_longer');
@@ -239,7 +237,8 @@ function renderStats() {
     ['Phase error min / max', `${num('gl_err_min_us') * 27} / ${num('gl_err_max_us') * 27} px`],
     ['Input frame', `${period} us (${(period / 32).toFixed(2)} lines)`],
     ['Nominal frame', `${num('gl_target_lines')} lines`],
-    ['Pixel clock trim', `${trim >= 0 ? '+' : ''}${trim}/256`],
+    isVga ? ['Pixel clock trim', `${trim >= 0 ? '+' : ''}${trim}/256`]
+      : ['Line length trim', `${trim >= 0 ? '+' : ''}${trim} lines of 4 px a frame`],
   ];
 
   if (frames)

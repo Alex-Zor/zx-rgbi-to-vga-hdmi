@@ -13,6 +13,7 @@
 #include "dvi.h"
 #include "video.pio.h"
 #include "v_buf.h"
+#include "vga.h"
 #include "video_output.h"
 
 #ifdef OSD_ENABLE
@@ -20,6 +21,7 @@
 #endif
 
 extern settings_t settings;
+extern volatile bool capture_active;
 
 static int dma_ch0; // data line → conv PIO TX
 static int dma_ch1; // control: reloads ch0 read addr, fires IRQ
@@ -39,8 +41,22 @@ static uint32_t *v_out_dma_buf_alloc; // single contiguous allocation for both p
 static uint32_t *v_out_sync_hblank;   // pre-filled H-blank line (NO_SYNC + H_SYNC + NO_SYNC)
 static uint32_t *v_out_sync_vsync;    // pre-filled V-sync line (V_SYNC + VH_SYNC + V_SYNC)
 
+// A line starts with its H sync (after a lead of 0 or 2 front porch pixels that aligns the visible area to a DMA
+// word of 4 pixels) and ends with the front porch, so a line made 4 pixels longer or shorter by the scandoubler
+// genlock changes only the front porch. The buffers have room for 4 more pixels.
+static uint16_t dvi_line_lead;  // front porch pixels before the H sync
+static uint16_t dvi_line_words; // DMA words (4 pixels each) of a line
+static uint16_t dvi_vis_words;  // DMA words before the visible area
+
 // ISR state (file-scope for reset in stop_dvi)
 static uint16_t y = 0;
+static uint16_t dvi_whole_frame = 525; // output frame length now (changed by the scandoubler genlock)
+static int32_t dvi_target_lines = 525; // nominal frame length
+static scandoubler_frame_t dvi_frame;  // the nominal frame and its genlock correction lines
+static int32_t dvi_line_steps = 0;     // lines of this frame 4 pixels longer (< 0: shorter), line length genlock
+static int32_t dvi_line_acc = 0;       // spreads those lines evenly over the frame
+static int32_t dvi_step_sum = 0;       // line length corrections in the current trim window
+static uint32_t dvi_step_frames = 0;   // frames in the current trim window
 static uint8_t *scr_buffer = NULL;
 static uint8_t *scr_buffer_prev = NULL;
 static uint32_t active_buf_idx = 0;
@@ -200,55 +216,148 @@ static void pio_set_x(PIO pio, int sm, uint32_t v)
   pio_sm_exec(pio, sm, instr_mov);
 }
 
+// Scandoubler genlock, like the VGA one, but the TMDS clock cannot be trimmed (a fractional PIO divider would make
+// it jitter by whole bits). GENLOCK_CLOCK holds the phase by the line length instead: the frame length stays
+// constant, some lines are 4 pixels (4/27 us) longer or shorter. The other modes step the frame length by one line
+// at the selected place when the phase error grows over one line.
+static inline void __attribute__((always_inline)) dvi_scandoubler_genlock_step(void)
+{
+  uint32_t period_us;
+  int32_t err_us;
+
+  if (!scandoubler_input_phase(&period_us, &err_us))
+  {
+    dvi_whole_frame = video_mode.whole_frame;
+    dvi_target_lines = video_mode.whole_frame;
+    dvi_line_steps = 0;
+    return;
+  }
+
+  dvi_target_lines = scandoubler_nominal_lines(dvi_target_lines, period_us);
+
+  if (err_us > 512 || err_us < -512)
+  {
+    dvi_whole_frame = (uint16_t)scandoubler_relock_lines(dvi_target_lines, err_us);
+    dvi_line_steps = 0;
+    return;
+  }
+
+  scandoubler_stat_frame(err_us, period_us, dvi_target_lines);
+
+  int32_t next_total = dvi_target_lines;
+  int32_t max_steps = dvi_target_lines / 2;
+
+  if (settings.scandoubler_genlock_pos == GENLOCK_CLOCK)
+  {
+    // half of the phase error is corrected each frame; the trim (the steady part) takes the average correction
+    // of every 32 frames
+    int32_t step = -err_us * 27 / 8;
+    if (step > max_steps)
+      step = max_steps;
+    if (step < -max_steps)
+      step = -max_steps;
+
+    dvi_step_sum += step;
+    if (++dvi_step_frames >= 32)
+    {
+      int32_t trim = scandoubler_clock_trim + dvi_step_sum / 32;
+      if (trim > max_steps)
+        trim = max_steps;
+      if (trim < -max_steps)
+        trim = -max_steps;
+      scandoubler_clock_trim = trim;
+      dvi_step_sum = 0;
+      dvi_step_frames = 0;
+    }
+
+    dvi_line_steps = scandoubler_clock_trim + step;
+  }
+  else
+  {
+    if (err_us > 32)
+    {
+      next_total--;
+      scandoubler_stat_shorter++;
+    }
+    else if (err_us < -32)
+    {
+      next_total++;
+      scandoubler_stat_longer++;
+    }
+
+    dvi_line_steps = 0;
+    scandoubler_clock_trim = 0; // no steady line length part here
+  }
+
+  dvi_whole_frame = (uint16_t)next_total;
+}
+
 static void __not_in_flash_func(dma_handler_dvi)()
 {
   dma_hw->ints0 = 1u << dma_ch1;
 
   y++;
 
-  if (y == video_mode.whole_frame)
+  if (y >= dvi_whole_frame)
   {
     y = 0;
     active_buf_idx = 0;
+    if (scandoubler_active)
+      dvi_scandoubler_genlock_step();
+    scandoubler_frame_setup(&dvi_frame, dvi_whole_frame, dvi_target_lines);
+    dvi_line_acc = 0;
   }
 
+  // length of the line set up now (taken by the line DMA when it starts it): the longer or shorter lines of the
+  // line length genlock are spread evenly over the frame
+  uint32_t line_words = dvi_line_words;
+  if (dvi_line_steps != 0)
+  {
+    dvi_line_acc += (dvi_line_steps > 0) ? dvi_line_steps : -dvi_line_steps;
+    if (dvi_line_acc >= dvi_whole_frame)
+    {
+      dvi_line_acc -= dvi_whole_frame;
+      line_words += (dvi_line_steps > 0) ? 1 : -1;
+    }
+  }
+  dma_channel_set_trans_count(dma_ch0, line_words, false);
+
+  uint16_t vy = scandoubler_frame_line(&dvi_frame, y);
+  bool v_sync = (vy >= dvi_frame.v_sync_start && vy < (dvi_frame.v_sync_start + video_mode.v_sync_pulse));
+
   // the hidden output still takes the buffers on the last line, so the capture keeps going
-  if (video_output_blank || (video_output_hidden && y != (video_mode.whole_frame - 1)))
+  if (video_output_blank || (video_output_hidden && y != (dvi_whole_frame - 1)))
   {
     scr_buffer = NULL;
     scr_buffer_prev = NULL;
-    if (y >= (video_mode.v_visible_area + video_mode.v_front_porch) &&
-        y < (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse))
-      dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
-    else
-      dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
+    dma_channel_set_read_addr(dma_ch1, v_sync ? &v_out_sync_vsync : &v_out_sync_hblank, false);
     return;
   }
 
-  if (y == (video_mode.whole_frame - 1))
+  if (y == (dvi_whole_frame - 1))
   {
     get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
     return;
   }
 
-  if (y < video_mode.v_visible_area)
+  if (vy < video_mode.v_visible_area)
   { // visible area — check vertical margins first (needed for 192-line mono mode)
-    if (y < v_margin || y >= (v_visible_area + v_margin) || scr_buffer == NULL)
+    if (vy < v_margin || vy >= (v_visible_area + v_margin) || scr_buffer == NULL)
     {
       dma_channel_set_read_addr(dma_ch1, &v_out_sync_hblank, false);
       return;
     }
 
-    if (!(y & 1))
+    if (!(vy & 1))
     {
       active_buf_idx++;
 
       if (scr_buffer != NULL)
       {
-        uint16_t dy = (uint16_t)(y - v_margin);
+        uint16_t dy = (uint16_t)(vy - v_margin);
         uint16_t scaled_y = (video_mode.div == 2) ? (dy >> 1) : ((video_mode.div == 4) ? (dy >> 2) : (uint16_t)(((uint32_t)dy * 43691u) >> 17));
-        uint32_t *line_buf = v_out_dma_buf[active_buf_idx & 1];
+        uint32_t *line_buf = v_out_dma_buf[active_buf_idx & 1] + dvi_vis_words;
 
         if (active_capture_mode == CAP_MODE_MONO)
         {
@@ -303,7 +412,8 @@ static void __not_in_flash_func(dma_handler_dvi)()
         uint32_t line_off = (uint32_t)scaled_y * rgbi_buf_stride;
         const uint8_t *scr_line = &scr_buffer[line_off];
         const uint8_t *scr_prev = &scr_buffer_prev[line_off];
-        bool do_blend = frame_blend_active && (scr_buffer_prev != scr_buffer);
+        // the scandoubler blends with its 2 buffers, but the no signal screen is drawn into one only
+        bool do_blend = (frame_blend_active || (scandoubler_blend_active && capture_active)) && (scr_buffer_prev != scr_buffer);
 
         for (int x = h_margin; x--;)
           *line_buf++ = pixels[0];
@@ -347,7 +457,7 @@ static void __not_in_flash_func(dma_handler_dvi)()
 
     dma_channel_set_read_addr(dma_ch1, &v_out_dma_buf[active_buf_idx & 1], false);
   }
-  else if (y >= (video_mode.v_visible_area + video_mode.v_front_porch) && y < (video_mode.v_visible_area + video_mode.v_front_porch + video_mode.v_sync_pulse))
+  else if (v_sync)
   { // V sync — use pre-filled buffer
     dma_channel_set_read_addr(dma_ch1, &v_out_sync_vsync, false);
   }
@@ -360,9 +470,24 @@ static void __not_in_flash_func(dma_handler_dvi)()
 void start_dvi()
 {
   int whole_line = video_mode.whole_line;
+  int buf_len = whole_line + 4; // room for a line 4 pixels longer
+  int h_back_porch = whole_line - video_mode.h_visible_area - video_mode.h_front_porch - video_mode.h_sync_pulse;
 
   set_sys_clock_khz(video_mode.sys_freq, true);
   sleep_ms(10);
+
+  dvi_line_lead = (4 - ((video_mode.h_sync_pulse + h_back_porch) & 3)) & 3;
+  dvi_line_words = whole_line / 4;
+  dvi_vis_words = (dvi_line_lead + video_mode.h_sync_pulse + h_back_porch) / 4;
+
+  dvi_whole_frame = video_mode.whole_frame;
+  dvi_target_lines = video_mode.whole_frame;
+  dvi_line_steps = 0;
+  dvi_line_acc = 0;
+  dvi_step_sum = 0;
+  dvi_step_frames = 0;
+  scandoubler_stat_reset();
+  scandoubler_frame_setup(&dvi_frame, dvi_whole_frame, dvi_target_lines);
 
   // pixels[] lookup: each input byte (2 packed 4-bit pixels) → 2 palette indices
   // byte order (LSB first): p1_color, p2_color (each palette entry has norm+inv)
@@ -488,35 +613,33 @@ void start_dvi()
     gpio_set_slew_rate(i, GPIO_SLEW_RATE_FAST);
   }
 
-  // allocate sync line buffers (pre-filled, never modified)
-  v_out_sync_hblank = calloc(whole_line, sizeof(uint8_t));
+  // allocate sync line buffers (pre-filled, never modified): lead, H sync, back porch, visible area, front porch
+  v_out_sync_hblank = calloc(buf_len, sizeof(uint8_t));
 
   if (!v_out_sync_hblank)
     watchdog_reboot(0, 0, 0);
 
-  memset((uint8_t *)v_out_sync_hblank, NO_SYNC, video_mode.h_visible_area + video_mode.h_front_porch);
-  memset((uint8_t *)v_out_sync_hblank + video_mode.h_visible_area + video_mode.h_front_porch, H_SYNC, video_mode.h_sync_pulse);
-  memset((uint8_t *)v_out_sync_hblank + video_mode.h_visible_area + video_mode.h_front_porch + video_mode.h_sync_pulse, NO_SYNC, video_mode.h_back_porch);
+  memset((uint8_t *)v_out_sync_hblank, NO_SYNC, buf_len);
+  memset((uint8_t *)v_out_sync_hblank + dvi_line_lead, H_SYNC, video_mode.h_sync_pulse);
 
-  v_out_sync_vsync = calloc(whole_line, sizeof(uint8_t));
+  v_out_sync_vsync = calloc(buf_len, sizeof(uint8_t));
 
   if (!v_out_sync_vsync)
     watchdog_reboot(0, 0, 0);
 
-  memset((uint8_t *)v_out_sync_vsync, V_SYNC, video_mode.h_visible_area + video_mode.h_front_porch);
-  memset((uint8_t *)v_out_sync_vsync + video_mode.h_visible_area + video_mode.h_front_porch, VH_SYNC, video_mode.h_sync_pulse);
-  memset((uint8_t *)v_out_sync_vsync + video_mode.h_visible_area + video_mode.h_front_porch + video_mode.h_sync_pulse, V_SYNC, video_mode.h_back_porch);
+  memset((uint8_t *)v_out_sync_vsync, V_SYNC, buf_len);
+  memset((uint8_t *)v_out_sync_vsync + dvi_line_lead, VH_SYNC, video_mode.h_sync_pulse);
 
   // Ping-pong image line buffers as a single contiguous block
-  v_out_dma_buf_alloc = calloc(whole_line * 2, sizeof(uint8_t));
+  v_out_dma_buf_alloc = calloc(buf_len * 2, sizeof(uint8_t));
 
   if (!v_out_dma_buf_alloc)
     watchdog_reboot(0, 0, 0);
 
   v_out_dma_buf[0] = v_out_dma_buf_alloc;
-  v_out_dma_buf[1] = (uint32_t *)((uint8_t *)v_out_dma_buf_alloc + whole_line);
-  memcpy((uint8_t *)v_out_dma_buf[0], (uint8_t *)v_out_sync_hblank, whole_line);
-  memcpy((uint8_t *)v_out_dma_buf[1], (uint8_t *)v_out_sync_hblank, whole_line);
+  v_out_dma_buf[1] = (uint32_t *)((uint8_t *)v_out_dma_buf_alloc + buf_len);
+  memcpy((uint8_t *)v_out_dma_buf[0], (uint8_t *)v_out_sync_hblank, buf_len);
+  memcpy((uint8_t *)v_out_dma_buf[1], (uint8_t *)v_out_sync_hblank, buf_len);
 
   // === Output PIO (SM0): TMDS serializer ===
   pio_sm_config c = pio_get_default_sm_config();
@@ -577,7 +700,7 @@ void start_dvi()
       &c0,
       &PIO_DVI->txf[SM_DVI_CONV], // write: conv PIO TX FIFO
       &v_out_dma_buf[0][0],       // read: index buffer
-      whole_line / 4,             // transfer count: bytes / 4
+      dvi_line_words,             // transfer count: bytes / 4 (set per line by the ISR)
       false                       // don't start yet
   );
 
@@ -655,6 +778,8 @@ void stop_dvi()
 
   // reset ISR state for clean restart
   y = 0;
+  dvi_whole_frame = 525;
+  dvi_line_steps = 0;
   scr_buffer = NULL;
   scr_buffer_prev = NULL;
   active_buf_idx = 0;
