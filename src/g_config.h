@@ -89,11 +89,12 @@ typedef enum video_out_mode_t
 
 #define VIDEO_MODE_DVI_MAX MODE_720x576_50Hz
 
-// VGA scandoubler genlock: by the pixel clock, or where the correction lines (frame length changes) are placed
+// scandoubler genlock: by the pixel clock (the line length on DVI), or where the correction lines (frame length
+// changes) are placed
 typedef enum genlock_pos_t
 {
   GENLOCK_POS_MIN,
-  GENLOCK_CLOCK = GENLOCK_POS_MIN, // no frame length steps: the phase is held by the pixel clock
+  GENLOCK_CLOCK = GENLOCK_POS_MIN, // no frame length steps: the phase is held by the pixel clock (DVI: line length)
   GENLOCK_V_FRONT_PORCH,
   GENLOCK_V_SYNC,
   GENLOCK_LAST_ACTIVE_LINE,
@@ -145,7 +146,7 @@ typedef struct settings_t
   int8_t delay_mono;
   int16_t shX_mono;
   int16_t shY_mono;
-  uint8_t scandoubler_h_front_porch; // VGA scandoubler sync timing (line and frame length are fixed)
+  uint8_t scandoubler_h_front_porch; // scandoubler sync timing (line and frame length are fixed)
   uint8_t scandoubler_h_sync_pulse;
   uint8_t scandoubler_v_front_porch;
   uint8_t scandoubler_v_sync_pulse;

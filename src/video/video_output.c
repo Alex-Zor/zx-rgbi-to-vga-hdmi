@@ -93,7 +93,7 @@ void set_video_mode_params(video_mode_t v_mode)
 {
   video_mode = v_mode;
 
-  // VGA scandoubler sync timing (working copy only, line and frame length unchanged)
+  // scandoubler sync timing (working copy only, line and frame length unchanged)
   if (scandoubler_active)
   {
     video_mode.h_front_porch = settings.scandoubler_h_front_porch;
@@ -143,13 +143,13 @@ void set_video_mode_params(video_mode_t v_mode)
 
 video_out_mode_t get_effective_video_out_mode()
 {
-  return (active_video_output == VGA && settings.scandoubler_mode) ? MODE_720x576_50Hz : settings.video_out_mode;
+  return settings.scandoubler_mode ? MODE_720x576_50Hz : settings.video_out_mode;
 }
 
 void start_video_output(video_out_type_t output_type)
 {
   active_video_output = output_type;
-  set_scandoubler_mode(settings.scandoubler_mode && (output_type == VGA));
+  set_scandoubler_mode(settings.scandoubler_mode);
   set_frame_blend_mode(settings.frame_blend);
 
   set_video_mode_params(*(video_modes[get_effective_video_out_mode()]));
@@ -224,7 +224,7 @@ void apply_frame_blend_mode(bool enabled)
 // next frame blend mode for the menus: MIX 3:1 only on VGA, LINES and DOTS only with the VGA scandoubler
 uint8_t next_frame_blend_mode(uint8_t mode)
 {
-  uint8_t max = scandoubler_active ? FRAME_BLEND_MAX : ((active_video_output == VGA) ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX);
+  uint8_t max = (active_video_output != VGA) ? FRAME_BLEND_MIX : (scandoubler_active ? FRAME_BLEND_MAX : FRAME_BLEND_MIX_3_1);
   return (mode >= max) ? FRAME_BLEND_OFF : mode + 1;
 }
 
@@ -234,7 +234,7 @@ void apply_scandoubler_mode(bool enabled)
 
   stop_video_output();
   settings.scandoubler_mode = enabled;
-  set_scandoubler_mode(enabled && (active_video_output == VGA));
+  set_scandoubler_mode(enabled);
   set_frame_blend_mode(settings.frame_blend);
   __dmb();
 
