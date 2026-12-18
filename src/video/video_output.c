@@ -218,6 +218,13 @@ void apply_frame_blend_mode(bool enabled)
   __dmb();
 }
 
+// next frame blend mode for the menus: MIX 3:1 only on VGA, LINES and DOTS only with the VGA scandoubler
+uint8_t next_frame_blend_mode(uint8_t mode)
+{
+  uint8_t max = scandoubler_active ? FRAME_BLEND_MAX : ((active_video_output == VGA) ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX);
+  return (mode >= max) ? FRAME_BLEND_OFF : mode + 1;
+}
+
 void apply_scandoubler_mode(bool enabled)
 {
   extern volatile bool restart_capture;

@@ -100,6 +100,26 @@ typedef enum genlock_pos_t
   GENLOCK_POS_MAX = GENLOCK_LAST_ACTIVE_LINE,
 } genlock_pos_t;
 
+// frame blend (RGBI): how the current and the previous frame are shown together
+typedef enum frame_blend_t
+{
+  FRAME_BLEND_MIN,
+  FRAME_BLEND_OFF = FRAME_BLEND_MIN,
+  FRAME_BLEND_MIX,       // color average of the two frames
+  FRAME_BLEND_MIX_3_1,   // VGA: 3/4 of the new frame and 1/4 of the previous one (MIX on DVI)
+  FRAME_BLEND_LINES,     // VGA scandoubler: the doubled line shows the previous frame (MIX elsewhere)
+  FRAME_BLEND_LINES_3_1, // VGA scandoubler: the doubled line shows MIX, 3/4 new in sum (MIX 3:1 elsewhere)
+  FRAME_BLEND_DOTS,      // VGA scandoubler: checkerboard of the two frames (MIX elsewhere)
+  FRAME_BLEND_DOTS_3_1,  // VGA scandoubler: checkerboard of the new frame and MIX, 3/4 new (MIX 3:1 elsewhere)
+  FRAME_BLEND_PATTERN,   // VGA scandoubler: black and white pixel checkerboard to set the monitor phase (MIX elsewhere)
+  FRAME_BLEND_MAX = FRAME_BLEND_PATTERN,
+} frame_blend_t;
+
+// VGA resistor DAC of each color channel into the 75 Ohm monitor input: the MIX 3:1 frame blend picks
+// the nearest DAC level to the mixed color (the original board design uses 390 / 820 Ohm)
+#define VGA_DAC_R_HIGH_BIT 300 // Ohm, pin of the high bit (normal colors)
+#define VGA_DAC_R_LOW_BIT 1000 // Ohm, pin of the low bit
+
 typedef enum capture_mode_t
 {
   CAP_MODE_RGBI = 0,      // 7 MHz, 416x304, 4-bit RGBI
@@ -114,7 +134,7 @@ typedef struct settings_t
   video_out_mode_t video_out_mode;
   bool scanlines_mode;
   bool buffering_mode;
-  bool frame_blend;
+  uint8_t frame_blend; // frame_blend_t
   bool scandoubler_mode;
   bool video_sync_mode;
   bool allow_512x192;

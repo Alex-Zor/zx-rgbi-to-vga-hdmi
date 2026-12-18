@@ -61,8 +61,10 @@ static uint32_t scandoubler_trim_frames = 0;       // frames in the current cloc
 static int32_t scandoubler_trim_steps = 0;         // frame length (or clock) steps in the window: > 0 slower output
 static uint8_t *scr_buffer = NULL;
 static uint8_t *scr_buffer_prev = NULL;
+static uint8_t vga_frame_blend = FRAME_BLEND_OFF; // frame blend of the frame being shown (frame_blend_t)
 static uint16_t palette[256];
-static uint8_t vga_blend_lut[256];
+static uint8_t vga_blend_lut[256];     // MIX: half of each frame
+static uint8_t vga_blend_lut_3_1[256]; // MIX 3:1: 3/4 of the new frame, 1/4 of the previous one
 static uint32_t mono_vga_lut[16];
 
 // scandoubler genlock statistics since the last output start
@@ -105,28 +107,61 @@ static inline uint32_t *__attribute__((always_inline)) render_mono_vga_bytes(uin
 }
 
 static inline uint16_t *__attribute__((always_inline)) render_rgbi_vga_span(
-    uint16_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, bool blend)
+    uint16_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, uint8_t blend, bool odd_line)
 {
   int x = 0;
 
-  if (blend)
+  if (blend == FRAME_BLEND_PATTERN)
   {
+    // monitor phase test: black and white pixel checkerboard instead of the image
+    uint16_t dots = palette[odd_line ? 0x0f : 0xf0];
+    for (; x < count; x++)
+      *line_buf++ = dots;
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_DOTS_3_1)
+  {
+    // 3:1 checkerboard: one pixel of each byte shows the new frame, the other one MIX with the previous frame
+    // (the new pixel is mixed with itself); the next line swaps them
+    uint8_t keep = odd_line ? 0x0f : 0xf0;
+    for (; x < count; x++)
+    {
+      uint8_t bc = scr_curr[x];
+      uint8_t bp = (uint8_t)((scr_prev[x] & ~keep) | (bc & keep));
+      *line_buf++ = ((uint16_t)vga_blend_lut[(bc & 0xf0) | (bp >> 4)] << 8) | vga_blend_lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
+    }
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_DOTS)
+  {
+    // checkerboard: one pixel of each byte from each frame (the next line takes the other ones)
+    for (; x < count; x++)
+      *line_buf++ = palette[(scr_curr[x] & 0xf0) | (scr_prev[x] & 0x0f)];
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_MIX || blend == FRAME_BLEND_MIX_3_1)
+  {
+    const uint8_t *lut = (blend == FRAME_BLEND_MIX_3_1) ? vga_blend_lut_3_1 : vga_blend_lut;
+
     for (; (x + 2) <= count; x += 2)
     {
       uint8_t b0_c = scr_curr[x];
       uint8_t b0_p = scr_prev[x];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(b0_c & 0xf0) | (b0_p >> 4)] << 8) | vga_blend_lut[((b0_c & 0x0f) << 4) | (b0_p & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(b0_c & 0xf0) | (b0_p >> 4)] << 8) | lut[((b0_c & 0x0f) << 4) | (b0_p & 0x0f)];
 
       uint8_t b1_c = scr_curr[x + 1];
       uint8_t b1_p = scr_prev[x + 1];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(b1_c & 0xf0) | (b1_p >> 4)] << 8) | vga_blend_lut[((b1_c & 0x0f) << 4) | (b1_p & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(b1_c & 0xf0) | (b1_p >> 4)] << 8) | lut[((b1_c & 0x0f) << 4) | (b1_p & 0x0f)];
     }
 
     for (; x < count; x++)
     {
       uint8_t bc = scr_curr[x];
       uint8_t bp = scr_prev[x];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(bc & 0xf0) | (bp >> 4)] << 8) | vga_blend_lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(bc & 0xf0) | (bp >> 4)] << 8) | lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
     }
     return line_buf;
   }
@@ -154,6 +189,19 @@ static inline uint8_t vga_quantize_avg(uint16_t avg)
   if (avg <= 214)
     return 2;
   return 3;
+}
+
+// DAC code (0..3) with the output level nearest to the given one (levels of the codes 0..3, rising)
+static uint8_t vga_dac_nearest(float level, const float *dac_level)
+{
+  uint8_t code = 0;
+
+  // the levels rise with the code: the nearest one is the last whose midpoint with the previous is not above
+  for (uint8_t i = 1; i < 4; i++)
+    if (level >= (dac_level[i - 1] + dac_level[i]) * 0.5f)
+      code = i;
+
+  return code;
 }
 
 // sets the pixel clock divider to the base plus trim (in 1/256 steps), written only when it changes
@@ -344,6 +392,24 @@ static void __not_in_flash_func(dma_handler_vga)()
     vga_genlock_frame_setup();
     if (!video_output_blank)
       get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
+
+    // frame blend of this frame: the classic color mix, or with the scandoubler the selected way
+    // (LINES and DOTS need both lines of a doubled pair, so with scanlines they fall back to MIX or MIX 3:1)
+    uint8_t frame_blend = settings.frame_blend;
+    bool frame_blend_3_1 = (frame_blend == FRAME_BLEND_MIX_3_1 || frame_blend == FRAME_BLEND_LINES_3_1 || frame_blend == FRAME_BLEND_DOTS_3_1);
+
+    if (scandoubler_blend_active && frame_blend == FRAME_BLEND_PATTERN)
+      vga_frame_blend = FRAME_BLEND_PATTERN; // shown with no signal too
+    else if (scr_buffer_prev == scr_buffer)
+      vga_frame_blend = FRAME_BLEND_OFF;
+    else if (scandoubler_blend_active && !capture_active)
+      vga_frame_blend = FRAME_BLEND_OFF; // the no signal screen is drawn into one buffer only
+    else if (scandoubler_blend_active)
+      vga_frame_blend = (scanlines_mode && settings.frame_blend >= FRAME_BLEND_LINES) ? (frame_blend_3_1 ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX) : settings.frame_blend;
+    else if (frame_blend_active)
+      vga_frame_blend = frame_blend_3_1 ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX;
+    else
+      vga_frame_blend = FRAME_BLEND_OFF;
   }
 
   // nominal frame line: the genlock correction lines repeat or skip nominal lines at the selected place
@@ -469,6 +535,10 @@ static void __not_in_flash_func(dma_handler_vga)()
     break;
   }
 
+  // LINES, DOTS and PATTERN: both lines of a doubled pair are drawn, in alternate line buffers
+  if (vga_frame_blend >= FRAME_BLEND_LINES)
+    line = (vy & 1) ? 3 : 0;
+
   int active_buf_idx;
 
   switch (line)
@@ -558,7 +628,21 @@ static void __not_in_flash_func(dma_handler_vga)()
   uint32_t line_off = (uint32_t)scaled_y * rgbi_buf_stride;
   const uint8_t *scr_line = &scr_buffer[line_off];
   const uint8_t *scr_prev = &scr_buffer_prev[line_off];
-  bool do_blend = frame_blend_active && (scr_buffer_prev != scr_buffer);
+  uint8_t do_blend = vga_frame_blend;
+  bool odd_line = (vy & 1);
+
+  // LINES 3:1: the first line of a doubled pair shows the new frame, the second one MIX
+  if (do_blend == FRAME_BLEND_LINES_3_1)
+    do_blend = odd_line ? FRAME_BLEND_MIX : FRAME_BLEND_OFF;
+
+  // the second line of a doubled pair shows the previous frame (LINES) or the other half of the checkerboard (DOTS)
+  if ((do_blend == FRAME_BLEND_LINES || do_blend == FRAME_BLEND_DOTS) && odd_line)
+  {
+    const uint8_t *scr_tmp = scr_line;
+    scr_line = scr_prev;
+    scr_prev = scr_tmp;
+  }
+
   uint16_t *line_buf = (uint16_t *)v_out_dma_buf[active_buf_idx];
 
   // left margin
@@ -577,7 +661,7 @@ static void __not_in_flash_func(dma_handler_vga)()
     int post_cnt = h_visible_area - osd_mode.end_x;
 
     if (!osd_mode.full_width)
-      line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend);
+      line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend, odd_line);
     else
       for (int x = pre_cnt; x--;)
         *line_buf++ = palette[0];
@@ -586,7 +670,7 @@ static void __not_in_flash_func(dma_handler_vga)()
       *line_buf++ = palette[*osd_line++];
 
     if (!osd_mode.full_width)
-      line_buf = render_rgbi_vga_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend);
+      line_buf = render_rgbi_vga_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend, odd_line);
     else
       for (int x = post_cnt; x--;)
         *line_buf++ = palette[0];
@@ -594,7 +678,7 @@ static void __not_in_flash_func(dma_handler_vga)()
   else
 #endif
   {
-    line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend);
+    line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend, odd_line);
   }
 
   // right margin
@@ -693,6 +777,33 @@ void start_vga()
       uint8_t gl = vga_quantize_avg((G1 + G2) >> 1);
       uint8_t bl = vga_quantize_avg((B1 + B2) >> 1);
       vga_blend_lut[(c1 << 4) | c2] = (uint8_t)((rl << 0) | (gl << 2) | (bl << 4) | (0 ^ video_mode.sync_polarity));
+    }
+  }
+
+  // VGA MIX 3:1 LUT: the nearest DAC level to 3/4 of the new and 1/4 of the previous color; the levels of
+  // the codes 0..3 come from the two channel resistors into the 75 Ohm monitor input (normal: 2, bright: 3)
+  float g_high = 1.0f / VGA_DAC_R_HIGH_BIT;
+  float g_low = 1.0f / VGA_DAC_R_LOW_BIT;
+  float g_all = g_high + g_low + 1.0f / 75;
+  const float dac_level[4] = {0.0f, g_low / g_all, g_high / g_all, (g_high + g_low) / g_all};
+
+  for (int c1 = 0; c1 < 16; c1++) // new frame
+  {
+    float y1 = dac_level[((c1 >> 3) & 1) ? 3 : 2];
+
+    for (int c2 = 0; c2 < 16; c2++) // previous frame
+    {
+      float y2 = dac_level[((c2 >> 3) & 1) ? 3 : 2];
+      uint8_t mix = 0;
+
+      for (int ch = 0; ch < 3; ch++) // B, G, R bits of RGBI, DAC codes at bits 4, 2, 0
+      {
+        float l1 = ((c1 >> ch) & 1) ? y1 : 0.0f;
+        float l2 = ((c2 >> ch) & 1) ? y2 : 0.0f;
+        mix |= (uint8_t)(vga_dac_nearest(l1 * 0.75f + l2 * 0.25f, dac_level) << (4 - ch * 2));
+      }
+
+      vga_blend_lut_3_1[(c1 << 4) | c2] = (uint8_t)(mix | (0 ^ video_mode.sync_polarity));
     }
   }
 

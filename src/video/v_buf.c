@@ -23,6 +23,10 @@ volatile uint16_t rgbi_buf_stride = V_BUF_STRIDE;
 volatile uint32_t rgbi_buf_sz = V_BUF_SZ;
 volatile bool frame_blend_active = false;
 volatile bool scandoubler_active = false;
+volatile bool scandoubler_blend_active = false; // scandoubler with frame blend: 2 full buffers, one per frame
+
+// Scandoubler buffer being captured (the output shows it with no delay, the other one holds the previous frame)
+static volatile uint8_t sc_buf_in_idx = 0;
 
 // Triple buffering state (when !frame_blend_active)
 // buf_is_free[i]: true = buffer available for capture, false = buffer ready for display
@@ -57,7 +61,10 @@ static inline spin_lock_t *get_v_buf_lock(void)
 
 void *__not_in_flash_func(get_v_buf_out)()
 {
-  if (scandoubler_active || !buffering_mode || first_frame)
+  if (scandoubler_active)
+    return v_bufs[sc_buf_in_idx];
+
+  if (!buffering_mode || first_frame)
     return v_bufs[0];
 
   // Try next buffer
@@ -93,7 +100,15 @@ void *__not_in_flash_func(get_v_buf_out)()
 
 void __not_in_flash_func(get_v_buf_out_pair)(uint8_t **curr_buf, uint8_t **prev_buf)
 {
-  if (scandoubler_active || !frame_blend_active)
+  if (scandoubler_active)
+  {
+    uint8_t idx = sc_buf_in_idx;
+    *curr_buf = v_bufs[idx];
+    *prev_buf = v_bufs[scandoubler_blend_active ? (idx ^ 1) : idx];
+    return;
+  }
+
+  if (!frame_blend_active)
   {
     uint8_t *buf = (uint8_t *)get_v_buf_out();
     *curr_buf = buf;
@@ -133,7 +148,11 @@ void __not_in_flash_func(get_v_buf_out_pair)(uint8_t **curr_buf, uint8_t **prev_
 void *__not_in_flash_func(get_v_buf_in)()
 {
   if (scandoubler_active)
-    return v_bufs[0];
+  {
+    if (scandoubler_blend_active)
+      sc_buf_in_idx ^= 1;
+    return v_bufs[sc_buf_in_idx];
+  }
 
   if (frame_blend_active)
   {
@@ -214,8 +233,11 @@ void set_frame_blend_mode(bool blend_mode)
   // Claim spin lock outside ISRs so DMA handlers never call Flash spin_lock_claim_unused()
   get_v_buf_lock();
 
-  bool enable = blend_mode && !scandoubler_active && (active_capture_mode != CAP_MODE_MONO);
+  bool rgbi_blend = blend_mode && (active_capture_mode != CAP_MODE_MONO);
+  bool enable = rgbi_blend && !scandoubler_active;
   frame_blend_active = enable;
+  scandoubler_blend_active = rgbi_blend && scandoubler_active;
+  sc_buf_in_idx = 0;
 
   if (enable)
   {

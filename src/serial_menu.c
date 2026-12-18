@@ -50,7 +50,7 @@ static void print_serial_command_values()
     printf("scanlines=%d\n", settings.scanlines_mode ? 1 : 0);
     printf("buffering=%d\n", settings.buffering_mode ? 1 : 0);
     printf("scandoubler=%d\n", settings.scandoubler_mode ? 1 : 0);
-    printf("frame_blend=%d\n", settings.frame_blend ? 1 : 0);
+    printf("frame_blend=%d\n", settings.frame_blend);
     printf("sync_mode=%d\n", settings.video_sync_mode ? 1 : 0);
     printf("allow_512x192=%d\n", settings.allow_512x192 ? 1 : 0);
     printf("pin_inv=%d\n", settings.pin_inversion_mask);
@@ -173,10 +173,10 @@ static bool set_serial_command_value(const char *key, long value)
     }
     else if (strcmp(key, "scandoubler") == 0 && is_flag && is_vga)
         apply_scandoubler_mode(value);
-    else if (strcmp(key, "frame_blend") == 0 && is_flag)
+    else if (strcmp(key, "frame_blend") == 0 && value >= FRAME_BLEND_MIN && value <= FRAME_BLEND_MAX)
     {
         settings.frame_blend = value;
-        apply_frame_blend_mode(settings.frame_blend);
+        apply_frame_blend_mode(settings.frame_blend != FRAME_BLEND_OFF);
     }
     else if (strcmp(key, "sync_mode") == 0 && is_flag)
         set_video_sync_mode(value);
@@ -500,7 +500,8 @@ void print_buffering_mode()
 void print_frame_blend_mode()
 {
     printf("  Frame blend (RGBI) .......... ");
-    printf("%s\n", settings.frame_blend ? "enabled" : "disabled");
+    static const char *frame_blend_names[] = {"disabled", "mix", "mix 3:1 (VGA)", "lines (scandoubler)", "lines 3:1 (scandoubler)", "dots (scandoubler)", "dots 3:1 (scandoubler)", "phase pattern (scandoubler)"};
+    printf("%s\n", frame_blend_names[settings.frame_blend]);
 }
 
 void print_scandoubler_mode()
@@ -932,9 +933,9 @@ void handle_serial_menu()
             break;
 
         case 'f':
-            settings.frame_blend = !settings.frame_blend;
+            settings.frame_blend = next_frame_blend_mode(settings.frame_blend);
             print_frame_blend_mode();
-            apply_frame_blend_mode(settings.frame_blend);
+            apply_frame_blend_mode(settings.frame_blend != FRAME_BLEND_OFF);
             inchar = 0;
             break;
 

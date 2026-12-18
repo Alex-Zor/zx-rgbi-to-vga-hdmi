@@ -398,13 +398,11 @@ void osd_menu_update()
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 5 && !sc_vga)
-                { // Frame blend - RGBI 2-frame averaging toggle
-                    volatile uint8_t *raw_fb = (volatile uint8_t *)&settings.frame_blend;
-                    uint8_t next_fb = (*raw_fb == 0) ? 1 : 0;
-                    *raw_fb = next_fb;
+                else if (osd_menu_state.selected_item == 5)
+                { // Frame blend - cycle OFF / MIX (and LINES / DOTS with the scandoubler)
+                    settings.frame_blend = next_frame_blend_mode(settings.frame_blend);
                     if (active_capture_mode != CAP_MODE_MONO)
-                        apply_frame_blend_mode(next_fb != 0);
+                        apply_frame_blend_mode(settings.frame_blend != FRAME_BLEND_OFF);
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
@@ -594,6 +592,16 @@ static void render_output_menu()
         "1280X1024@60 D3",
         "1280X1024@60 D4",
     };
+    const char *frame_blend_names[] = {
+        "OFF",
+        "MIX",
+        "MIX 3:1",
+        "LINES",
+        "LINES 3:1",
+        "DOTS",
+        "DOTS 3:1",
+        "PATTERN",
+    };
     const char *genlock_pos_names[] = {
         "CLOCK",
         "V FRONT",
@@ -629,7 +637,7 @@ static void render_output_menu()
             color = OSD_COLOR_DIMMED;
         else if (i == 3 && !sc_vga)
             color = OSD_COLOR_DIMMED;
-        else if ((i == 4 || i == 5) && sc_vga)
+        else if (i == 4 && sc_vga)
             color = OSD_COLOR_DIMMED;
         else if (i == 5 && active_capture_mode == CAP_MODE_MONO)
             color = OSD_COLOR_DIMMED;
@@ -676,7 +684,7 @@ static void render_output_menu()
         else if (i == 4)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
         else if (i == 5)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", settings.frame_blend ? "ON" : "OFF");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", frame_blend_names[settings.frame_blend]);
         else if (i == 6)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
