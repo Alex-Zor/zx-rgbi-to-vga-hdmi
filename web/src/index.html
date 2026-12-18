@@ -10,7 +10,11 @@
 <header>
   <h1>ZX RGB(I) to VGA/HDMI</h1>
   <div id="device" class="muted">Not connected</div>
+  <div id="message" class="muted"></div>
+  <button id="preview_run" class="primary" disabled>Start</button>
+  <div id="preview_info" class="muted"></div>
   <div class="actions">
+    <button id="settings_toggle">Settings ▴</button>
     <button id="save" disabled>Save to flash</button>
     <button id="connect" class="primary">Connect</button>
   </div>
@@ -20,6 +24,7 @@
   This browser has no Web Serial. Open the page in Chrome or Edge on a desktop computer.
 </p>
 
+<div id="settings_box">
 <main id="panels" class="disabled">
   <section>
     <h2>Output</h2>
@@ -78,18 +83,12 @@
     <h2>Genlock</h2>
     <dl id="stats"></dl>
   </section>
-
-  <section id="preview_box">
-    <h2>Screen capture</h2>
-    <div class="row"><span id="preview_info" class="muted">Stopped</span><button id="preview_run" class="primary">Start</button></div>
-    <canvas id="preview" width="416" height="304"></canvas>
-  </section>
 </main>
+</div>
 
-<details id="log_box">
-  <summary>Serial log</summary>
-  <pre id="log"></pre>
-</details>
+<section id="preview_box">
+  <canvas id="preview" width="416" height="304"></canvas>
+</section>
 
 <script src="serial.js"></script>
 <script src="app.js"></script>

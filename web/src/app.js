@@ -24,7 +24,6 @@ const RGBI_COLORS = Array.from({ length: 16 }, (_, i) => {
 });
 
 const POLL_MS = 1000;
-const LOG_LINES = 300;
 
 const $ = (sel) => document.querySelector(sel);
 const link = new BoardLink(log, onDisconnected);
@@ -36,12 +35,24 @@ let polling = false;
 let dragging = null;
 let previewing = false;
 let previewLoop = false;
+let crop = null; // the part of the frame that was not black since Start
+const source = document.createElement('canvas'); // the cropped frame, a pixel per captured pixel
+const scaled = document.createElement('canvas'); // its whole multiple step of the sharp scaling
+source.width = 416;
+source.height = 304;
+
+// messages go to the browser console; notify() also shows one in the header for a few seconds
+let messageTimer = 0;
 
 function log(text) {
-  const pre = $('#log');
-  const lines = (pre.textContent + text + '\n').split('\n');
-  pre.textContent = lines.slice(-LOG_LINES - 1).join('\n');
-  pre.scrollTop = pre.scrollHeight;
+  console.log(text);
+}
+
+function notify(text) {
+  log(text);
+  $('#message').textContent = text;
+  clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => ($('#message').textContent = ''), 4000);
 }
 
 function num(key) {
@@ -71,6 +82,8 @@ function setup() {
   $('#connect').addEventListener('click', toggleConnection);
   $('#save').addEventListener('click', save);
   $('#preview_run').addEventListener('click', () => (previewing ? stopPreview() : startPreview()));
+  $('#settings_toggle').addEventListener('click', () => showSettings($('#settings_box').hidden));
+  showSettings(localStorage.getItem('settings_hidden') !== '1');
 
   if (!BoardLink.supported()) {
     $('#unsupported').hidden = false;
@@ -78,6 +91,10 @@ function setup() {
   }
 
   document.addEventListener('pointerup', () => (dragging = null));
+  window.addEventListener('resize', fitPreview);
+  const resize = new ResizeObserver(fitPreview);
+  resize.observe($('#settings_box'));
+  resize.observe($('header'));
   setInterval(poll, POLL_MS);
 }
 
@@ -127,7 +144,7 @@ async function sendPending() {
 
     const reply = await link.command(`set ${key} ${value}`);
     if (!reply.ok)
-      log(`Rejected: ${key} = ${value}`);
+      notify(`Rejected: ${key} = ${value}`);
   }
 
   sending = false;
@@ -242,6 +259,7 @@ function renderStats() {
 // frames one after another, as fast as the USB port gives them; the board outputs black meanwhile to send faster
 async function startPreview() {
   previewing = true;
+  crop = null;
   $('#preview_run').textContent = 'Stop';
   setVideoOff(true);
   if (previewLoop) // the last request of a stopped preview is still on the way
@@ -251,7 +269,6 @@ async function startPreview() {
   let full = true; // the first frame, and after a lost one, has all lines
   let frames = 0;
   let bytes = 0;
-  let firstCount = null;
   let since = performance.now();
 
   while (previewing && link.connected) {
@@ -270,19 +287,13 @@ async function startPreview() {
 
     frames++;
     bytes += f.size;
-    if (firstCount === null)
-      firstCount = f.count;
 
     const now = performance.now();
     const seconds = (now - since) / 1000;
     if (seconds >= 1) {
-      // the board captures frame_count frames: the ones between those shown were skipped
-      const captured = (f.count - firstCount) / seconds;
-      $('#preview_info').textContent = `${f.width}x${f.height} · capture ${captured.toFixed(1)} fps · ` +
-        `shown ${(frames / seconds).toFixed(1)} fps · ${Math.round(bytes / frames)} bytes/frame`;
+      $('#preview_info').textContent = `${(frames / seconds).toFixed(1)} fps · ${Math.round(bytes / frames)} B/frame`;
       frames = 0;
       bytes = 0;
-      firstCount = f.count;
       since = now;
     }
   }
@@ -290,6 +301,12 @@ async function startPreview() {
   previewLoop = false;
   if (previewing) // disconnected
     stopPreview();
+}
+
+function showSettings(show) {
+  $('#settings_box').hidden = !show;
+  $('#settings_toggle').textContent = show ? 'Settings ▴' : 'Settings ▾';
+  localStorage.setItem('settings_hidden', show ? '0' : '1');
 }
 
 // the board turns the video back on by itself 2 s after the last frame
@@ -303,40 +320,95 @@ function stopPreview() {
     setVideoOff(false);
   previewing = false;
   $('#preview_run').textContent = 'Start';
-  $('#preview_info').textContent = 'Stopped';
+  $('#preview_info').textContent = '';
 }
 
 function drawFrame(frame) {
-  const canvas = $('#preview');
   const mono = frame.capMode === 3;
-
-  if (canvas.width !== frame.width || canvas.height !== frame.height) {
-    canvas.width = frame.width;
-    canvas.height = frame.height;
-  }
-  // the mono pixel is half as wide
-  canvas.style.aspectRatio = `${mono ? frame.width / 2 : frame.width} / ${frame.height}`;
-
-  const ctx = canvas.getContext('2d');
-  const image = ctx.createImageData(frame.width, frame.height);
+  const image = new ImageData(frame.width, frame.height);
   const px = image.data;
   let o = 0;
+  let left = frame.width;
+  let right = -1;
+  let top = frame.height;
+  let bottom = -1;
 
   for (let y = 0; y < frame.height; y++) {
     const row = y * frame.stride;
     for (let x = 0; x < frame.width; x++) {
-      let rgb;
-      if (mono)
-        rgb = (frame.data[row + (x >> 3)] >> (7 - (x & 7))) & 1 ? RGBI_COLORS[15] : RGBI_COLORS[0];
-      else
-        rgb = RGBI_COLORS[(frame.data[row + (x >> 1)] >> ((x & 1) * 4)) & 0x0f];
+      const c = mono ? ((frame.data[row + (x >> 3)] >> (7 - (x & 7))) & 1) * 15 : (frame.data[row + (x >> 1)] >> ((x & 1) * 4)) & 0x0f;
+      const rgb = RGBI_COLORS[c];
       px[o++] = rgb[0];
       px[o++] = rgb[1];
       px[o++] = rgb[2];
       px[o++] = 255;
+      if (c & 7) { // not black
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
     }
   }
-  ctx.putImageData(image, 0, 0);
+
+  // the black margins outside the picture are cut off: the crop only grows, and starts again with the frame size
+  if (!crop || crop.frameWidth !== frame.width || crop.frameHeight !== frame.height)
+    crop = { frameWidth: frame.width, frameHeight: frame.height, left, right, top, bottom, mono };
+  else
+    crop = { ...crop, left: Math.min(crop.left, left), right: Math.max(crop.right, right),
+      top: Math.min(crop.top, top), bottom: Math.max(crop.bottom, bottom) };
+
+  const all = crop.right < 0; // nothing but black yet
+  const x0 = all ? 0 : crop.left;
+  const y0 = all ? 0 : crop.top;
+  const w = all ? frame.width : crop.right - crop.left + 1;
+  const h = all ? frame.height : crop.bottom - crop.top + 1;
+
+  const resized = source.width !== w || source.height !== h;
+  if (resized) {
+    source.width = w;
+    source.height = h;
+  }
+  source.getContext('2d', { willReadFrequently: true }).putImageData(image, -x0, -y0, x0, y0, w, h);
+
+  if (resized)
+    fitPreview();
+  else
+    present();
+}
+
+// sharp scaling: nearest to a whole multiple of the frame, then smoothing only for the rest
+function present() {
+  const canvas = $('#preview');
+  const ctx = canvas.getContext('2d');
+  const sctx = scaled.getContext('2d');
+
+  scaled.width = source.width * Math.max(1, Math.floor(canvas.width / source.width));
+  scaled.height = source.height * Math.max(1, Math.floor(canvas.height / source.height));
+  sctx.imageSmoothingEnabled = false;
+  sctx.drawImage(source, 0, 0, scaled.width, scaled.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(scaled, 0, 0, canvas.width, canvas.height);
+}
+
+// the picture as large as the section width and the window height left below it allow
+function fitPreview() {
+  const canvas = $('#preview');
+  const box = $('#preview_box');
+  const style = getComputedStyle(box);
+  const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const below = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth) + parseFloat(getComputedStyle(document.body).paddingBottom);
+  const height = Math.max(150, window.innerHeight - (canvas.getBoundingClientRect().top + window.scrollY) - below - 1);
+  const pixelWidth = crop && crop.mono ? 0.5 : 1; // the mono pixel is half as wide
+  const scale = Math.min(width / (source.width * pixelWidth), height / source.height);
+  const cssWidth = Math.floor(source.width * pixelWidth * scale);
+  const cssHeight = Math.floor(source.height * scale);
+
+  canvas.style.width = `${cssWidth}px`;
+  canvas.style.height = `${cssHeight}px`;
+  canvas.width = Math.round(cssWidth * devicePixelRatio);
+  canvas.height = Math.round(cssHeight * devicePixelRatio);
+  present();
 }
 
 // ---- connection ----
@@ -351,7 +423,7 @@ async function toggleConnection() {
     await link.connect();
   } catch (e) {
     if (e.name !== 'NotFoundError') // the port chooser was closed
-      log('Connect failed: ' + e.message);
+      notify('Connect failed: ' + e.message);
     return;
   }
 
@@ -361,10 +433,11 @@ async function toggleConnection() {
   await refresh();
 
   if (!('fw' in values)) {
-    log('No reply: is the OSD menu open, or is the firmware older than the web protocol?');
+    notify('No reply: is the OSD menu open, or is the firmware older than the web protocol?');
     return;
   }
   $('#panels').classList.remove('disabled');
+  $('#preview_run').disabled = false;
   $('#save').disabled = false;
 }
 
@@ -376,6 +449,7 @@ function onDisconnected() {
   $('#connect').textContent = 'Connect';
   $('#connect').classList.add('primary');
   $('#panels').classList.add('disabled');
+  $('#preview_run').disabled = true;
   $('#save').disabled = true;
   $('#device').textContent = 'Not connected';
 }
@@ -383,7 +457,7 @@ function onDisconnected() {
 async function save() {
   $('#save').disabled = true;
   const reply = await link.command('save', 8000);
-  log(reply.ok ? 'Settings saved to flash' : 'Save failed');
+  notify(reply.ok ? 'Settings saved to flash' : 'Save failed');
   $('#save').disabled = !link.connected;
 }
 
