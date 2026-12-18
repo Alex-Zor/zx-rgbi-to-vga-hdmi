@@ -14,6 +14,7 @@
   <button id="preview_run" class="primary" disabled>Start</button>
   <div id="preview_info" class="muted"></div>
   <div class="actions">
+    <label class="check"><input type="checkbox" id="advanced">Advanced</label>
     <button id="settings_toggle">Settings ▴</button>
     <button id="save" disabled>Save to flash</button>
     <button id="connect" class="primary">Connect</button>
@@ -29,30 +30,24 @@
   <section>
     <h2>Output</h2>
     <label class="row"><span>Video output</span>
-      <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
+      <select data-key="out_type"></select>
     </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
     <label class="row"><span>Line scandoubler</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
     <label class="row"><span>Buffering x3</span><input type="checkbox" data-key="buffering"></label>
     <label class="row"><span>Frame blend (RGBI)</span>
-      <select data-key="frame_blend">
-        <option value="0">off</option>
-        <option value="1">mix</option>
-        <option value="2">mix 3:1 (VGA)</option>
-        <option value="3">lines (scandoubler)</option>
-        <option value="4">lines 3:1 (scandoubler)</option>
-        <option value="5">dots (scandoubler)</option>
-        <option value="6">dots 3:1 (scandoubler)</option>
-        <option value="7">phase pattern (scandoubler)</option>
-      </select>
+      <select data-key="frame_blend"></select>
+    </label>
+    <label class="row"><span>Genlock</span>
+      <select data-key="sd_genlock_pos"></select>
     </label>
   </section>
 
   <section>
     <h2>Capture</h2>
     <label class="row"><span>Video sync</span>
-      <select data-key="sync_mode"><option value="0">composite</option><option value="1">separate</option></select>
+      <select data-key="sync_mode"></select>
     </label>
     <label class="row"><span>Allow 512x192 (14 MHz mono)</span><input type="checkbox" data-key="allow_512x192"></label>
     <div class="row"><span>Pin inversion</span>
@@ -66,28 +61,19 @@
         <label><input type="checkbox" data-bit="6">F</label>
       </div>
     </div>
-    <div class="row"><span>Capture delay</span><input type="range" data-key="delay" min="0" max="31" step="1"></div>
-    <div class="row"><span>X offset</span><input type="range" data-key="x_offset" min="0" max="100" step="1"></div>
-    <div class="row"><span>Y offset</span><input type="range" data-key="y_offset" min="0" max="100" step="1"></div>
+    <div class="row"><span>Capture delay</span><input type="range" data-key="delay"></div>
+    <div class="row"><span>X offset</span><input type="range" data-key="x_offset"></div>
+    <div class="row"><span>Y offset</span><input type="range" data-key="y_offset"></div>
   </section>
 
   <section id="sd_timing">
     <h2>Scandoubler sync</h2>
-    <div class="row"><span>H front porch</span><input type="range" data-key="sd_h_front_porch" min="2" max="128" step="2"></div>
-    <div class="row"><span>H sync</span><input type="range" data-key="sd_h_sync" min="8" max="128" step="2"></div>
+    <div class="row"><span>H front porch</span><input type="range" data-key="sd_h_front_porch"></div>
+    <div class="row"><span>H sync</span><input type="range" data-key="sd_h_sync"></div>
     <label class="row"><span>H sync negative</span><input type="checkbox" data-key="sd_h_negative"></label>
-    <div class="row"><span>V front porch</span><input type="range" data-key="sd_v_front_porch" min="1" max="19" step="1"></div>
-    <div class="row"><span>V sync</span><input type="range" data-key="sd_v_sync" min="1" max="10" step="1"></div>
+    <div class="row"><span>V front porch</span><input type="range" data-key="sd_v_front_porch"></div>
+    <div class="row"><span>V sync</span><input type="range" data-key="sd_v_sync"></div>
     <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
-    <label class="row"><span>Genlock</span>
-      <select data-key="sd_genlock_pos">
-        <option value="0">pixel clock (VGA) / line length (HDMI)</option>
-        <option value="1">V front porch lines</option>
-        <option value="2">V sync lines</option>
-        <option value="3">last active line</option>
-        <option value="4">off (frame repeat or skip)</option>
-      </select>
-    </label>
   </section>
 
   <section id="sd_stats">
@@ -97,7 +83,7 @@
 </main>
 </div>
 
-<section id="preview_box">
+<section id="preview_box" hidden>
   <canvas id="preview" width="416" height="304"></canvas>
 </section>
 

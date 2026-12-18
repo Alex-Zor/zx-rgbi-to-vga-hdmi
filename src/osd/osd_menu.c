@@ -8,9 +8,11 @@
 #include "g_config.h"
 #include "osd_menu.h"
 #include "font.h"
+#include "options.h"
 #include "osd.h"
 #include "rgb_capture.h"
 #include "settings.h"
+#include "vga.h"
 #include "video_output.h"
 
 // Pin inversion mask bit positions for menu items
@@ -317,13 +319,12 @@ void osd_menu_update()
             else if (osd_menu.current_menu == MENU_TYPE_OUTPUT)
             {                                // Output submenu selection
                 uint8_t back_item_index = 6; // 7 items (mode, scanlines, scandoubler, genlock, buffering, frame blend, back)
-                bool sc = settings.scandoubler_mode; // the scandoubler outputs 576p@50 on VGA and DVI
 
                 if (osd_menu_state.selected_item == back_item_index)
                 { // Back to Main
                     menu_changed = osd_menu_go_back();
                 }
-                else if (osd_menu_state.selected_item == 0 && !sc)
+                else if (osd_menu_state.selected_item == 0 && !setting_unused(SETTING_MODE))
                 { // Video mode selection - enter/exit tuning mode
                     if (osd_menu_state.tuning_mode)
                     { // Exit tuning mode and apply video mode change
@@ -347,23 +348,8 @@ void osd_menu_update()
                     osd_state.needs_redraw = true;
                 }
                 else if (osd_menu_state.selected_item == 1)
-                { // Scanlines - toggle
-                    // Only allow toggle for VGA and when scanlines are supported
-                    bool scanlines_supported = false;
-
-                    if (settings.video_out_type == VGA)
-                    {
-#ifdef SCANLINES_ENABLE_LOW_RES
-                        // When SCANLINES_ENABLE_LOW_RES is defined, scanlines are supported for all div values
-                        scanlines_supported = true;
-#else
-                        // When SCANLINES_ENABLE_LOW_RES is not defined, support div 3 and 4 (plus VGA scandoubler)
-                        uint8_t div = video_modes[settings.video_out_mode]->div;
-                        scanlines_supported = (div == 3 || div == 4 || settings.scandoubler_mode);
-#endif
-                    }
-
-                    if (scanlines_supported)
+                { // Scanlines - toggle, when the output can do them
+                    if (!setting_unused(SETTING_SCANLINES))
                     {
                         settings.scanlines_mode = !settings.scanlines_mode;
                         set_scanlines_mode();
@@ -380,14 +366,14 @@ void osd_menu_update()
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 3 && sc)
+                else if (osd_menu_state.selected_item == 3 && !setting_unused(SETTING_SCANDOUBLER_TIMING))
                 { // Genlock mode - cycle (read by the output every frame, no restart)
-                    genlock_pos_t pos = settings.scandoubler_genlock_pos;
-                    settings.scandoubler_genlock_pos = (pos >= SCANDOUBLER_GENLOCK_POS_MAX) ? SCANDOUBLER_GENLOCK_POS_MIN : pos + 1;
+                    settings.scandoubler_genlock_pos = option_step(OPTIONS_GENLOCK, settings.scandoubler_genlock_pos, 1);
+                    scandoubler_stat_reset(); // the statistics start anew for the new mode
                     osd_state.needs_redraw = true;
                     menu_changed = true;
                 }
-                else if (osd_menu_state.selected_item == 4 && !sc)
+                else if (osd_menu_state.selected_item == 4 && !setting_unused(SETTING_BUFFERING))
                 { // Buffering - toggle between X1 and X3
                     settings.buffering_mode = !settings.buffering_mode;
                     extern void set_buffering_mode(bool);
@@ -396,7 +382,7 @@ void osd_menu_update()
                     menu_changed = true;
                 }
                 else if (osd_menu_state.selected_item == 5)
-                { // Frame blend - cycle OFF / MIX (and LINES / DOTS with the scandoubler)
+                { // Frame blend - cycle the modes the output can do
                     settings.frame_blend = next_frame_blend_mode(settings.frame_blend);
                     if (active_capture_mode != CAP_MODE_MONO)
                         apply_frame_blend_mode(settings.frame_blend != FRAME_BLEND_OFF);
@@ -576,37 +562,8 @@ static void render_output_menu()
 {
     osd_text_print_centered(OSD_SUBTITLE_ROW, "OUTPUT SETTINGS", OSD_COLOR_TITLE, OSD_COLOR_BACKGROUND, 0);
 
-    const char *mode_names_dvi[] = {
-        "640X480@60",
-        "720X576@50",
-    };
-    const char *mode_names_vga[] = {
-        "640X480@60",
-        "768X576@60",
-        "800X600@60",
-        "1024X768@60  D3",
-        "1024X768@60  D4",
-        "1280X1024@60 D3",
-        "1280X1024@60 D4",
-    };
-    const char *frame_blend_names[] = {
-        "OFF",
-        "MIX",
-        "MIX 3:1",
-        "LINES",
-        "LINES 3:1",
-        "DOTS",
-        "DOTS 3:1",
-        "PATTERN",
-    };
-    const char *genlock_pos_names[] = {
-        "CLOCK",
-        "V FRONT",
-        "V SYNC",
-        "LAST LINE",
-        "OFF",
-    };
-    const char *current_mode_name = "UNKNOWN";
+    // items in the order of the menu rows; the names of the choices come from options.c
+    static const setting_t item_settings[] = {SETTING_MODE, SETTING_SCANLINES, 0, SETTING_SCANDOUBLER_TIMING, SETTING_BUFFERING, SETTING_FRAME_BLEND};
     bool sc = settings.scandoubler_mode; // the scandoubler outputs 576p@50 on VGA and DVI
 
     for (int i = 0; i < 7; i++)
@@ -615,73 +572,23 @@ static void render_output_menu()
         uint8_t color = OSD_COLOR_TEXT;
         uint8_t fg_color, bg_color;
 
-        if (i == 0 && sc)
-            color = OSD_COLOR_DIMMED;
-        else if (i == 1)
-        {
-            if (settings.video_out_type == DVI)
-                color = OSD_COLOR_DIMMED;
-            else if (settings.video_out_type == VGA)
-            {
-#ifndef SCANLINES_ENABLE_LOW_RES
-                uint8_t div = video_modes[settings.video_out_mode]->div;
-
-                if (div != 3 && div != 4 && !settings.scandoubler_mode)
-                    color = OSD_COLOR_DIMMED;
-#endif
-            }
-        }
-        else if (i == 3 && !sc)
-            color = OSD_COLOR_DIMMED;
-        else if (i == 4 && sc)
-            color = OSD_COLOR_DIMMED;
-        else if (i == 5 && active_capture_mode == CAP_MODE_MONO)
+        if (i != 2 && i < 6 && setting_unused(item_settings[i]))
             color = OSD_COLOR_DIMMED;
 
         menu_item_colors(i == osd_menu_state.selected_item, i == 0 && !sc && osd_menu_state.tuning_mode, color, &fg_color, &bg_color);
 
         if (i == 0)
-        {
-            if (sc)
-                current_mode_name = "576P@50 GENLOCK";
-            else if (settings.video_out_type == DVI)
-            {
-                if (settings.video_out_mode == MODE_640x480_60Hz)
-                    current_mode_name = mode_names_dvi[0];
-                else if (settings.video_out_mode == MODE_720x576_50Hz)
-                    current_mode_name = mode_names_dvi[1];
-            }
-            else
-            {
-                if (settings.video_out_mode == MODE_640x480_60Hz)
-                    current_mode_name = mode_names_vga[0];
-                else if (settings.video_out_mode == MODE_768x576_60Hz)
-                    current_mode_name = mode_names_vga[1];
-                else if (settings.video_out_mode == MODE_800x600_60Hz)
-                    current_mode_name = mode_names_vga[2];
-                else if (settings.video_out_mode == MODE_1024x768_60Hz_d3)
-                    current_mode_name = mode_names_vga[3];
-                else if (settings.video_out_mode == MODE_1024x768_60Hz_d4)
-                    current_mode_name = mode_names_vga[4];
-                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d3)
-                    current_mode_name = mode_names_vga[5];
-                else if (settings.video_out_mode == MODE_1280x1024_60Hz_d4)
-                    current_mode_name = mode_names_vga[6];
-            }
-
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-6s %s", "MODE", current_mode_name);
-        }
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-6s %s", "MODE", sc ? "576P@50 GENLOCK" : option_osd_name(OPTIONS_MODE, settings.video_out_mode));
         else if (i == 1)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANLINES", settings.scanlines_mode ? "ON" : "OFF");
         else if (i == 2)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "SCANDOUBLER", settings.scandoubler_mode ? "ON" : "OFF");
         else if (i == 3)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "GENLOCK",
-                            (settings.scandoubler_genlock_pos == GENLOCK_CLOCK && settings.video_out_type == DVI) ? "LINE LEN" : genlock_pos_names[settings.scandoubler_genlock_pos]);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "GENLOCK", option_osd_name(OPTIONS_GENLOCK, settings.scandoubler_genlock_pos));
         else if (i == 4)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "BUFFERING", settings.buffering_mode ? "X3" : "X1");
         else if (i == 5)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", frame_blend_names[settings.frame_blend]);
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-11s %s", "FRAME BLEND", option_osd_name(OPTIONS_FRAME_BLEND, frame_blend_shown(settings.frame_blend)));
         else if (i == 6)
             osd_text_print(row, 2, "< BACK TO MAIN", fg_color, bg_color, 0);
 
@@ -702,7 +609,7 @@ static void render_capture_menu()
         menu_item_colors(i == osd_menu_state.selected_item, false, OSD_COLOR_TEXT, &fg_color, &bg_color);
 
         if (i == 0)
-            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "SYNC", settings.video_sync_mode ? "SEPARATE" : "COMPOSITE");
+            osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "SYNC", option_osd_name(OPTIONS_SYNC_MODE, settings.video_sync_mode));
         else if (i == 1)
             osd_text_printf(row, 2, fg_color, bg_color, 0, "%-13s %s", "512x192", settings.allow_512x192 ? "ALLOW" : "DENY");
         else if (i == 2)
@@ -798,15 +705,8 @@ static void render_bottom_input_status()
     for (uint8_t col = 1; col < osd_mode.columns - 1; col++)
         osd_text_set_char(bottom_row, col, OSD_CHAR_BORDER_HB, OSD_COLOR_BORDER, OSD_COLOR_BACKGROUND);
 
-    const char *input_str;
-    if (active_capture_mode == CAP_MODE_MONO)
-        input_str = " Input: 14M MONO ";
-    else if (active_capture_mode == CAP_MODE_RGBI_3_5M)
-        input_str = " Input: 3.5M RGBI ";
-    else if (active_capture_mode == CAP_MODE_RGBI_14M_DIV2)
-        input_str = " Input: 14M/2 RGBI ";
-    else
-        input_str = " Input: 7M RGBI ";
+    char input_str[24];
+    snprintf(input_str, sizeof(input_str), " Input: %s ", option_osd_name(OPTIONS_CAP_MODE, active_capture_mode));
     uint8_t len = (uint8_t)strlen(input_str);
     uint8_t start_col = (osd_mode.columns - len) / 2;
 
@@ -918,55 +818,6 @@ void osd_adjust_image_parameter(uint8_t param_index, int8_t direction)
 
 void osd_adjust_video_mode(int8_t direction)
 {
-    video_out_mode_t modes_dvi[] = {
-        MODE_640x480_60Hz,
-        MODE_720x576_50Hz,
-    };
-    video_out_mode_t modes_vga[] = {
-        MODE_640x480_60Hz,
-        MODE_768x576_60Hz,
-        MODE_800x600_60Hz,
-        MODE_1024x768_60Hz_d3,
-        MODE_1024x768_60Hz_d4,
-        MODE_1280x1024_60Hz_d3,
-        MODE_1280x1024_60Hz_d4,
-    };
-
-    video_out_mode_t *modes;
-    uint8_t mode_count;
-
-    if (settings.video_out_type == DVI)
-    {
-        modes = modes_dvi;
-        mode_count = count_of(modes_dvi);
-    }
-    else
-    {
-        modes = modes_vga;
-        mode_count = count_of(modes_vga);
-    }
-
-    // Find current mode index
-    int8_t current_index = -1;
-    for (uint8_t i = 0; i < mode_count; i++)
-        if (settings.video_out_mode == modes[i])
-        {
-            current_index = i;
-            break;
-        }
-
-    // Default to first mode if current mode not found
-    if (current_index == -1)
-        current_index = 0;
-
-    // Calculate new index with wrapping
-    int8_t new_index = current_index + direction;
-
-    if (new_index < 0)
-        new_index = mode_count - 1; // Wrap to last mode
-    else if (new_index >= mode_count)
-        new_index = 0; // Wrap to first mode
-
     // Update mode in settings (don't apply yet - wait for SEL press)
-    settings.video_out_mode = modes[new_index];
+    settings.video_out_mode = option_step(OPTIONS_MODE, settings.video_out_mode, direction);
 }

@@ -1,22 +1,5 @@
 // Configuration page: shows the board settings and sends changes as $set commands
 
-const OUTPUT_TYPES = ['HDMI', 'VGA'];
-
-// video_out_mode_t order (src/g_config.h); DVI offers the first two, VGA all but 720x576
-const VIDEO_MODES = [
-  '640x480 @60Hz',
-  '720x576 @50Hz',
-  '800x600 @60Hz',
-  '1024x768 @60Hz (div 3)',
-  '1024x768 @60Hz (div 4)',
-  '1280x1024 @60Hz (div 3)',
-  '1280x1024 @60Hz (div 4)',
-  '768x576 @60Hz',
-];
-
-// capture_mode_t order
-const CAPTURE_MODES = ['7 MHz RGBI', '3.5 MHz RGBI (DDR)', '14 MHz / 2 RGBI', '14 MHz mono'];
-
 // RGBI colors by the IRGB nibble
 const RGBI_COLORS = Array.from({ length: 16 }, (_, i) => {
   const level = i & 8 ? 0xff : 0xcd;
@@ -84,6 +67,8 @@ function setup() {
   $('#preview_run').addEventListener('click', () => (previewing ? stopPreview() : startPreview()));
   $('#settings_toggle').addEventListener('click', () => showSettings($('#settings_box').hidden));
   showSettings(localStorage.getItem('settings_hidden') !== '1');
+  $('#advanced').addEventListener('change', () => showAdvanced($('#advanced').checked));
+  showAdvanced(localStorage.getItem('advanced') === '1');
 
   if (!BoardLink.supported()) {
     $('#unsupported').hidden = false;
@@ -172,25 +157,39 @@ async function poll() {
   polling = false;
 }
 
+// "value=name|value=name" of a "<key>.opts" line
+function parseOptions(text) {
+  return (text || '').split('|').filter(Boolean).map((item) => {
+    const at = item.indexOf('=');
+    return [item.slice(0, at), item.slice(at + 1)];
+  });
+}
+
+// name of the current choice of a list setting
+function optionName(key) {
+  const option = parseOptions(values[`${key}.opts`]).find(([value]) => value === values[key]);
+  return option ? option[1] : values[key];
+}
+
+// The board tells what to show besides the values: the choices of the lists ("<key>.opts"), the limits of the
+// sliders ("<key>.range": min,max,step), the settings without effect ("off": keys) and the statistics ("stat.").
 function render() {
-  const isVga = num('out_type') === 1;
-  const sc = num('scandoubler') === 1;
-  const mono = num('cap_mode') === 3;
+  $('#device').textContent = `FW ${values.fw} · ${optionName('out_type')} · ${optionName('cap_mode')} · ` +
+    `${(num('cap_freq') / 1e6).toFixed(2)} MHz`;
 
-  $('#device').textContent = `FW ${values.fw} · ${OUTPUT_TYPES[num('out_type')]} · ` +
-    `${CAPTURE_MODES[num('cap_mode')]} · ${(num('cap_freq') / 1e6).toFixed(2)} MHz`;
-
-  // resolutions the output type supports
-  const mode = $('[data-key="mode"]');
-  const modes = VIDEO_MODES.map((name, i) => ({ name, i })).filter(({ i }) => (isVga ? i !== 1 : i <= 1));
-  const optionList = modes.map(({ i }) => i).join();
-  if (mode.dataset.options !== optionList) {
-    mode.dataset.options = optionList;
-    mode.replaceChildren(...modes.map(({ name, i }) => new Option(name, i)));
+  for (const select of document.querySelectorAll('select[data-key]')) {
+    const options = values[`${select.dataset.key}.opts`];
+    if (options !== undefined && select.dataset.options !== options) {
+      select.dataset.options = options;
+      select.replaceChildren(...parseOptions(options).map(([value, name]) => new Option(name, value)));
+    }
   }
 
-  $('[data-key="y_offset"]').max = values.y_offset_max;
-  $('[data-key="x_offset"]').max = values.x_offset_max;
+  for (const range of document.querySelectorAll('input[type="range"][data-key]')) {
+    const limits = values[`${range.dataset.key}.range`];
+    if (limits)
+      [range.min, range.max, range.step] = limits.split(',');
+  }
 
   for (const el of document.querySelectorAll('[data-key]')) {
     const key = el.dataset.key;
@@ -208,47 +207,22 @@ function render() {
     bit.checked = ((num('pin_inv') >> Number(bit.dataset.bit)) & 1) === 1;
 
   // the same items the OSD dims
-  dim('mode', sc); // the scandoubler always outputs 576p @50Hz
-  dim('scanlines', !isVga);
-  dim('buffering', sc);
-  dim('frame_blend', mono);
-  $('#sd_stats').hidden = !sc;
+  const off = new Set((values.off || '').split(','));
+  for (const el of document.querySelectorAll('[data-key]'))
+    el.closest('.row').classList.toggle('off', off.has(el.dataset.key));
 
-  if (sc)
-    renderStats(isVga);
+  renderStats();
 }
 
-function dim(key, off) {
-  $(`[data-key="${key}"]`).closest('.row').classList.toggle('off', off);
-}
+// scandoubler genlock statistics: the "stat.<name>" lines as they come
+function renderStats() {
+  const rows = Object.entries(values).filter(([key]) => key.startsWith('stat.'));
 
-// same figures as the serial menu "g" -> "c" (27 output pixels per us, 32 us per line)
-function renderStats(isVga) {
-  const frames = num('gl_frames');
-  const shorter = num('gl_shorter');
-  const longer = num('gl_longer');
-  const period = num('gl_period_us');
-  const trim = num('gl_trim');
-  const off = num('sd_genlock_pos') === 4; // no genlock: the steps are whole skipped and repeated frames
-  const rows = [
-    ['Frames', frames],
-    [off ? 'Skipped / repeated frames' : 'Shorter / longer frames', `${shorter} / ${longer}`],
-    ['Relocks', num('gl_relocks')],
-    ['Phase error', `${num('gl_err_us') * 27} px (${num('gl_err_us')} us)`],
-    ['Phase error min / max', `${num('gl_err_min_us') * 27} / ${num('gl_err_max_us') * 27} px`],
-    ['Input frame', `${period} us (${(period / 32).toFixed(2)} lines)`],
-    ['Nominal frame', `${num('gl_target_lines')} lines`],
-    isVga ? ['Pixel clock trim', `${trim >= 0 ? '+' : ''}${trim}/256`]
-      : ['Line length trim', `${trim >= 0 ? '+' : ''}${trim} lines of 4 px a frame`],
-  ];
-
-  if (frames)
-    rows.push(['Drift per 100 frames', `${Math.trunc(((shorter - longer) * (off ? num('gl_target_lines') : 1) * 86400) / frames)} px`]);
-
-  $('#stats').replaceChildren(...rows.flatMap(([name, value]) => {
+  $('#sd_stats').hidden = rows.length === 0 || !$('#advanced').checked;
+  $('#stats').replaceChildren(...rows.flatMap(([key, value]) => {
     const dt = document.createElement('dt');
     const dd = document.createElement('dd');
-    dt.textContent = name;
+    dt.textContent = key.slice(5);
     dd.textContent = value;
     return [dt, dd];
   }));
@@ -261,6 +235,8 @@ async function startPreview() {
   previewing = true;
   crop = null;
   $('#preview_run').textContent = 'Stop';
+  $('#preview_box').hidden = false; // the picture is shown only while it is captured
+  fitPreview();
   setVideoOff(true);
   if (previewLoop) // the last request of a stopped preview is still on the way
     return;
@@ -303,6 +279,14 @@ async function startPreview() {
     stopPreview();
 }
 
+// the scandoubler sync timing and the genlock statistics are shown on request only
+function showAdvanced(show) {
+  $('#advanced').checked = show;
+  $('#sd_timing').hidden = !show;
+  localStorage.setItem('advanced', show ? '1' : '0');
+  renderStats();
+}
+
 function showSettings(show) {
   $('#settings_box').hidden = !show;
   $('#settings_toggle').textContent = show ? 'Settings ▴' : 'Settings ▾';
@@ -319,12 +303,13 @@ function stopPreview() {
   if (previewing)
     setVideoOff(false);
   previewing = false;
+  hidePreview();
   $('#preview_run').textContent = 'Start';
   $('#preview_info').textContent = '';
 }
 
 function drawFrame(frame) {
-  const mono = frame.capMode === 3;
+  const mono = frame.stride * 8 === frame.width; // 8 pixels a byte, else RGBI with 2
   const image = new ImageData(frame.width, frame.height);
   const px = image.data;
   let o = 0;
@@ -352,7 +337,8 @@ function drawFrame(frame) {
   }
 
   // the black margins outside the picture are cut off: the crop only grows, and starts again with the frame size
-  if (!crop || crop.frameWidth !== frame.width || crop.frameHeight !== frame.height)
+  const fresh = !crop || crop.frameWidth !== frame.width || crop.frameHeight !== frame.height;
+  if (fresh)
     crop = { frameWidth: frame.width, frameHeight: frame.height, left, right, top, bottom, mono };
   else
     crop = { ...crop, left: Math.min(crop.left, left), right: Math.max(crop.right, right),
@@ -371,10 +357,19 @@ function drawFrame(frame) {
   }
   source.getContext('2d', { willReadFrequently: true }).putImageData(image, -x0, -y0, x0, y0, w, h);
 
-  if (resized)
+  // a new crop is fitted even when it is as large as the last one: the pixel shape may differ
+  if (resized || fresh)
     fitPreview();
   else
     present();
+}
+
+// the last picture does not stay on the page
+function hidePreview() {
+  const canvas = $('#preview');
+
+  $('#preview_box').hidden = true;
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
 }
 
 // sharp scaling: nearest to a whole multiple of the frame, then smoothing only for the rest
@@ -395,6 +390,10 @@ function present() {
 function fitPreview() {
   const canvas = $('#preview');
   const box = $('#preview_box');
+
+  if (box.hidden)
+    return;
+
   const style = getComputedStyle(box);
   const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const below = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth) + parseFloat(getComputedStyle(document.body).paddingBottom);
@@ -436,6 +435,10 @@ async function toggleConnection() {
     notify('No reply: is the OSD menu open, or is the firmware older than the web protocol?');
     return;
   }
+  if (!('out_type.opts' in values)) {
+    notify('The firmware is older than this page: it does not tell its settings lists.');
+    return;
+  }
   $('#panels').classList.remove('disabled');
   $('#preview_run').disabled = false;
   $('#save').disabled = false;
@@ -444,6 +447,7 @@ async function toggleConnection() {
 function onDisconnected() {
   log('Disconnected');
   previewing = false;
+  hidePreview();
   values = {};
   pendingSets.clear();
   $('#connect').textContent = 'Connect';

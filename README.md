@@ -50,7 +50,7 @@ A low-latency digital **RGBI-to-VGA and HDMI/DVI video converter** for **ZX Spec
 
 ### Configuration & Persistence
 - **On-Screen Display (OSD) Menu**: 3-button local interface (`UP`, `DOWN`, `SEL`) overlaid directly on the video output with live status bar showing the active capture mode.
-- **USB Serial Terminal Menu**: Headless text-based configuration interface over USB CDC.
+- **USB Serial Web Page**: Configuration and screen capture over USB CDC from a Web Serial page (see [web/README.md](web/README.md)).
 - **CRC-32 Protected Flash Storage**: All video, sync, shift, delay, and inversion settings are validated by CRC-32 and stored in flash memory.
 
 ---

@@ -42,6 +42,7 @@ target_sources(
     ${EXECUTABLE_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src/g_config.c
     ${CMAKE_CURRENT_LIST_DIR}/src/main.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/options.c
     ${CMAKE_CURRENT_LIST_DIR}/src/settings.c
     ${CMAKE_CURRENT_LIST_DIR}/src/led.c
     ${CMAKE_CURRENT_LIST_DIR}/src/serial_menu.c
