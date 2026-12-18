@@ -87,12 +87,10 @@ static void handle_bootsel_button(void)
   {
     last_toggle_ms = now_ms;
 
-    if (!scandoubler_active && active_capture_mode != CAP_MODE_MONO)
+    if (active_capture_mode != CAP_MODE_MONO)
     {
-      volatile uint8_t *raw_fb = (volatile uint8_t *)&settings.frame_blend;
-      uint8_t next_fb = (*raw_fb == 0) ? 1 : 0;
-      *raw_fb = next_fb;
-      apply_frame_blend_mode(next_fb != 0);
+      settings.frame_blend = next_frame_blend_mode(settings.frame_blend);
+      apply_frame_blend_mode(settings.frame_blend != FRAME_BLEND_OFF);
       if (!capture_active)
         draw_no_signal(*(video_modes[get_effective_video_out_mode()]));
     }
@@ -103,13 +101,12 @@ static void handle_bootsel_button(void)
     }
     else
     {
+      static const char *blend_msgs[] = {"FRAME BLEND: OFF", "FRAME BLEND: MIX", "FRAME BLEND: MIX 3:1", "FRAME BLEND: LINES", "FRAME BLEND: LINES 3:1", "FRAME BLEND: DOTS", "FRAME BLEND: DOTS 3:1", "FRAME BLEND: PATTERN"};
       const char *msg;
-      if (scandoubler_active)
-        msg = "BLEND N/A (SCANDOUBLER)";
-      else if (active_capture_mode == CAP_MODE_MONO)
+      if (active_capture_mode == CAP_MODE_MONO)
         msg = "BLEND N/A (14M MONO)";
       else
-        msg = frame_blend_active ? "FRAME BLEND: ON" : "FRAME BLEND: OFF";
+        msg = (frame_blend_active || scandoubler_blend_active) ? blend_msgs[settings.frame_blend] : blend_msgs[FRAME_BLEND_OFF];
       osd_show_status_banner(msg);
     }
   }

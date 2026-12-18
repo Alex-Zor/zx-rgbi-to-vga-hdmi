@@ -186,7 +186,7 @@ function render() {
   dim('scandoubler', !isVga);
   dim('scanlines', !isVga);
   dim('buffering', sc);
-  dim('frame_blend', sc || mono);
+  dim('frame_blend', mono);
   $('#sd_timing').classList.toggle('off', !isVga);
   $('#sd_stats').hidden = !sc;
 

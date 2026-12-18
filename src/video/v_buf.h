@@ -7,6 +7,7 @@ extern volatile uint16_t rgbi_buf_stride;
 extern volatile uint32_t rgbi_buf_sz;
 extern volatile bool frame_blend_active;
 extern volatile bool scandoubler_active;
+extern volatile bool scandoubler_blend_active;
 
 void *get_v_buf_out();
 void get_v_buf_out_pair(uint8_t **curr_buf, uint8_t **prev_buf);

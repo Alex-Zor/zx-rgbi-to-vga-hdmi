@@ -228,7 +228,18 @@ pre {
     <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
     <label class="row"><span>Buffering x3</span><input type="checkbox" data-key="buffering"></label>
-    <label class="row"><span>Frame blend (RGBI)</span><input type="checkbox" data-key="frame_blend"></label>
+    <label class="row"><span>Frame blend (RGBI)</span>
+      <select data-key="frame_blend">
+        <option value="0">off</option>
+        <option value="1">mix</option>
+        <option value="2">mix 3:1 (VGA)</option>
+        <option value="3">lines (scandoubler)</option>
+        <option value="4">lines 3:1 (scandoubler)</option>
+        <option value="5">dots (scandoubler)</option>
+        <option value="6">dots 3:1 (scandoubler)</option>
+        <option value="7">phase pattern (scandoubler)</option>
+      </select>
+    </label>
   </section>
 
   <section>
@@ -261,13 +272,12 @@ pre {
     <div class="row"><span>V front porch</span><input type="range" data-key="sd_v_front_porch" min="1" max="19" step="1"></div>
     <div class="row"><span>V sync</span><input type="range" data-key="sd_v_sync" min="1" max="10" step="1"></div>
     <label class="row"><span>V sync negative</span><input type="checkbox" data-key="sd_v_negative"></label>
-    <label class="row"><span>Genlock lines</span>
+    <label class="row"><span>Genlock</span>
       <select data-key="sd_genlock_pos">
-        <option value="0">V front porch</option>
-        <option value="1">V sync</option>
-        <option value="2">V back porch</option>
-        <option value="3">first active line</option>
-        <option value="4">last active line</option>
+        <option value="0">pixel clock</option>
+        <option value="1">V front porch lines</option>
+        <option value="2">V sync lines</option>
+        <option value="3">last active line</option>
       </select>
     </label>
   </section>
@@ -599,7 +609,7 @@ function render() {
   dim('scandoubler', !isVga);
   dim('scanlines', !isVga);
   dim('buffering', sc);
-  dim('frame_blend', sc || mono);
+  dim('frame_blend', mono);
   $('#sd_timing').classList.toggle('off', !isVga);
   $('#sd_stats').hidden = !sc;
 

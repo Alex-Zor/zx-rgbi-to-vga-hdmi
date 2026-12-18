@@ -9,6 +9,7 @@ void start_video_output(video_out_type_t);
 void stop_video_output();
 void set_scanlines_mode();
 void apply_frame_blend_mode(bool);
+uint8_t next_frame_blend_mode(uint8_t);
 void apply_scandoubler_mode(bool);
 void draw_welcome_screen(video_mode_t);
 void draw_welcome_screen_h(video_mode_t);

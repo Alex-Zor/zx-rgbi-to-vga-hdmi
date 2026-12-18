@@ -89,17 +89,36 @@ typedef enum video_out_mode_t
 
 #define VIDEO_MODE_DVI_MAX MODE_720x576_50Hz
 
-// VGA scandoubler: where the genlock correction lines (frame length changes) are placed
+// VGA scandoubler genlock: by the pixel clock, or where the correction lines (frame length changes) are placed
 typedef enum genlock_pos_t
 {
   GENLOCK_POS_MIN,
-  GENLOCK_V_FRONT_PORCH = GENLOCK_POS_MIN,
+  GENLOCK_CLOCK = GENLOCK_POS_MIN, // no frame length steps: the phase is held by the pixel clock
+  GENLOCK_V_FRONT_PORCH,
   GENLOCK_V_SYNC,
-  GENLOCK_V_BACK_PORCH,
-  GENLOCK_FIRST_ACTIVE_LINE,
   GENLOCK_LAST_ACTIVE_LINE,
   GENLOCK_POS_MAX = GENLOCK_LAST_ACTIVE_LINE,
 } genlock_pos_t;
+
+// frame blend (RGBI): how the current and the previous frame are shown together
+typedef enum frame_blend_t
+{
+  FRAME_BLEND_MIN,
+  FRAME_BLEND_OFF = FRAME_BLEND_MIN,
+  FRAME_BLEND_MIX,       // color average of the two frames
+  FRAME_BLEND_MIX_3_1,   // VGA: 3/4 of the new frame and 1/4 of the previous one (MIX on DVI)
+  FRAME_BLEND_LINES,     // VGA scandoubler: the doubled line shows the previous frame (MIX elsewhere)
+  FRAME_BLEND_LINES_3_1, // VGA scandoubler: the doubled line shows MIX, 3/4 new in sum (MIX 3:1 elsewhere)
+  FRAME_BLEND_DOTS,      // VGA scandoubler: checkerboard of the two frames (MIX elsewhere)
+  FRAME_BLEND_DOTS_3_1,  // VGA scandoubler: checkerboard of the new frame and MIX, 3/4 new (MIX 3:1 elsewhere)
+  FRAME_BLEND_PATTERN,   // VGA scandoubler: black and white pixel checkerboard to set the monitor phase (MIX elsewhere)
+  FRAME_BLEND_MAX = FRAME_BLEND_PATTERN,
+} frame_blend_t;
+
+// VGA resistor DAC of each color channel into the 75 Ohm monitor input: the MIX 3:1 frame blend picks
+// the nearest DAC level to the mixed color (the original board design uses 390 / 820 Ohm)
+#define VGA_DAC_R_HIGH_BIT 300 // Ohm, pin of the high bit (normal colors)
+#define VGA_DAC_R_LOW_BIT 1000 // Ohm, pin of the low bit
 
 typedef enum capture_mode_t
 {
@@ -115,7 +134,7 @@ typedef struct settings_t
   video_out_mode_t video_out_mode;
   bool scanlines_mode;
   bool buffering_mode;
-  bool frame_blend;
+  uint8_t frame_blend; // frame_blend_t
   bool scandoubler_mode;
   bool video_sync_mode;
   bool allow_512x192;
@@ -212,7 +231,7 @@ extern volatile capture_mode_t detected_capture_mode;
 #define SCANDOUBLER_V_FRONT_PORCH_DEF 5
 #define SCANDOUBLER_V_SYNC_PULSE_DEF 5
 #define SCANDOUBLER_SYNC_POLARITY_DEF 0b11000000 // negative
-#define SCANDOUBLER_GENLOCK_POS_DEF GENLOCK_V_FRONT_PORCH
+#define SCANDOUBLER_GENLOCK_POS_DEF GENLOCK_CLOCK
 
 // video timing
 // 64 us - duration of a single scanline, 12 us - combined duration of the front porch, horizontal sync pulse, and back porch

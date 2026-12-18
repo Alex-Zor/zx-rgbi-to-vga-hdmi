@@ -22,7 +22,7 @@ settings_t default_settings = {
     .video_out_mode = VIDEO_OUT_MODE_DEF,
     .scanlines_mode = false,
     .buffering_mode = true,
-    .frame_blend = false,
+    .frame_blend = FRAME_BLEND_OFF,
     .scandoubler_mode = SCANDOUBLER_MODE_DEF,
     .video_sync_mode = VIDEO_SYNC_MODE_DEF,
     .allow_512x192 = ALLOW_512X192_DEF,
@@ -50,8 +50,8 @@ void check_settings(settings_t *settings)
   volatile uint8_t *raw_buf = (volatile uint8_t *)&settings->buffering_mode;
   *raw_buf = (*raw_buf != 0) ? 1 : 0;
 
-  volatile uint8_t *raw_blend = (volatile uint8_t *)&settings->frame_blend;
-  *raw_blend = (*raw_blend != 0) ? 1 : 0;
+  if (settings->frame_blend > FRAME_BLEND_MAX)
+    settings->frame_blend = FRAME_BLEND_OFF;
 
   volatile uint8_t *raw_scandoubler = (volatile uint8_t *)&settings->scandoubler_mode;
   *raw_scandoubler = (*raw_scandoubler != 0) ? 1 : 0;

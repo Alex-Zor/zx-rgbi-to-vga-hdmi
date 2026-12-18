@@ -56,12 +56,15 @@ static int16_t v_sync_start = 0; // V sync start line of the nominal frame
 static int16_t genlock_corr = 0; // genlock correction lines in this frame: > 0 inserted, < 0 removed
 static int16_t genlock_line = 0; // nominal line repeated by the inserted lines, or the first removed one
 static uint32_t scandoubler_clkdiv_base_q8 = 5120; // PIO clock divider of the output mode, 8.8 fixed point
+static uint32_t scandoubler_clkdiv_q8 = 5120;      // PIO clock divider set now
 static uint32_t scandoubler_trim_frames = 0;       // frames in the current clock trim window
-static int32_t scandoubler_trim_steps = 0;         // frame length steps in the window: > 0 lengthened
+static int32_t scandoubler_trim_steps = 0;         // frame length (or clock) steps in the window: > 0 slower output
 static uint8_t *scr_buffer = NULL;
 static uint8_t *scr_buffer_prev = NULL;
+static uint8_t vga_frame_blend = FRAME_BLEND_OFF; // frame blend of the frame being shown (frame_blend_t)
 static uint16_t palette[256];
-static uint8_t vga_blend_lut[256];
+static uint8_t vga_blend_lut[256];     // MIX: half of each frame
+static uint8_t vga_blend_lut_3_1[256]; // MIX 3:1: 3/4 of the new frame, 1/4 of the previous one
 static uint32_t mono_vga_lut[16];
 
 // scandoubler genlock statistics since the last output start
@@ -104,28 +107,61 @@ static inline uint32_t *__attribute__((always_inline)) render_mono_vga_bytes(uin
 }
 
 static inline uint16_t *__attribute__((always_inline)) render_rgbi_vga_span(
-    uint16_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, bool blend)
+    uint16_t *line_buf, const uint8_t *scr_curr, const uint8_t *scr_prev, int count, uint8_t blend, bool odd_line)
 {
   int x = 0;
 
-  if (blend)
+  if (blend == FRAME_BLEND_PATTERN)
   {
+    // monitor phase test: black and white pixel checkerboard instead of the image
+    uint16_t dots = palette[odd_line ? 0x0f : 0xf0];
+    for (; x < count; x++)
+      *line_buf++ = dots;
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_DOTS_3_1)
+  {
+    // 3:1 checkerboard: one pixel of each byte shows the new frame, the other one MIX with the previous frame
+    // (the new pixel is mixed with itself); the next line swaps them
+    uint8_t keep = odd_line ? 0x0f : 0xf0;
+    for (; x < count; x++)
+    {
+      uint8_t bc = scr_curr[x];
+      uint8_t bp = (uint8_t)((scr_prev[x] & ~keep) | (bc & keep));
+      *line_buf++ = ((uint16_t)vga_blend_lut[(bc & 0xf0) | (bp >> 4)] << 8) | vga_blend_lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
+    }
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_DOTS)
+  {
+    // checkerboard: one pixel of each byte from each frame (the next line takes the other ones)
+    for (; x < count; x++)
+      *line_buf++ = palette[(scr_curr[x] & 0xf0) | (scr_prev[x] & 0x0f)];
+    return line_buf;
+  }
+
+  if (blend == FRAME_BLEND_MIX || blend == FRAME_BLEND_MIX_3_1)
+  {
+    const uint8_t *lut = (blend == FRAME_BLEND_MIX_3_1) ? vga_blend_lut_3_1 : vga_blend_lut;
+
     for (; (x + 2) <= count; x += 2)
     {
       uint8_t b0_c = scr_curr[x];
       uint8_t b0_p = scr_prev[x];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(b0_c & 0xf0) | (b0_p >> 4)] << 8) | vga_blend_lut[((b0_c & 0x0f) << 4) | (b0_p & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(b0_c & 0xf0) | (b0_p >> 4)] << 8) | lut[((b0_c & 0x0f) << 4) | (b0_p & 0x0f)];
 
       uint8_t b1_c = scr_curr[x + 1];
       uint8_t b1_p = scr_prev[x + 1];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(b1_c & 0xf0) | (b1_p >> 4)] << 8) | vga_blend_lut[((b1_c & 0x0f) << 4) | (b1_p & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(b1_c & 0xf0) | (b1_p >> 4)] << 8) | lut[((b1_c & 0x0f) << 4) | (b1_p & 0x0f)];
     }
 
     for (; x < count; x++)
     {
       uint8_t bc = scr_curr[x];
       uint8_t bp = scr_prev[x];
-      *line_buf++ = ((uint16_t)vga_blend_lut[(bc & 0xf0) | (bp >> 4)] << 8) | vga_blend_lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
+      *line_buf++ = ((uint16_t)lut[(bc & 0xf0) | (bp >> 4)] << 8) | lut[((bc & 0x0f) << 4) | (bp & 0x0f)];
     }
     return line_buf;
   }
@@ -155,29 +191,45 @@ static inline uint8_t vga_quantize_avg(uint16_t avg)
   return 3;
 }
 
-// constant pixel clock trim for the steady drift (crystal mismatch), so the frame length steps become rare;
-// the divider changes at most once per window of several seconds, never frame by frame
-static inline void __attribute__((always_inline)) vga_scandoubler_clock_trim_step(int32_t line_step)
+// DAC code (0..3) with the output level nearest to the given one (levels of the codes 0..3, rising)
+static uint8_t vga_dac_nearest(float level, const float *dac_level)
 {
-  scandoubler_trim_steps += line_step;
+  uint8_t code = 0;
+
+  // the levels rise with the code: the nearest one is the last whose midpoint with the previous is not above
+  for (uint8_t i = 1; i < 4; i++)
+    if (level >= (dac_level[i - 1] + dac_level[i]) * 0.5f)
+      code = i;
+
+  return code;
+}
+
+// sets the pixel clock divider to the base plus trim (in 1/256 steps), written only when it changes
+static inline void __attribute__((always_inline)) vga_scandoubler_set_clkdiv(int32_t trim)
+{
+  uint32_t clkdiv_q8 = scandoubler_clkdiv_base_q8 + trim;
+
+  if (clkdiv_q8 == scandoubler_clkdiv_q8)
+    return;
+
+  scandoubler_clkdiv_q8 = clkdiv_q8;
+  pio_sm_set_clkdiv_int_frac(PIO_VGA, SM_VGA, (uint16_t)(clkdiv_q8 >> 8), (uint8_t)(clkdiv_q8 & 0xff));
+}
+
+// constant pixel clock trim for the steady drift (crystal mismatch), so the frame length steps become rare;
+// the trim changes at most once per window of several seconds, when the steps in the window exceed the limit
+static inline void __attribute__((always_inline)) vga_scandoubler_clock_trim_step(int32_t step, int32_t limit)
+{
+  scandoubler_trim_steps += step;
   if (++scandoubler_trim_frames < (scandoubler_clkdiv_base_q8 >> 4))
     return;
 
-  // window of base_q8 / 16 frames: one 1/256 divider step changes the drift by target / 16 line steps,
-  // the trim moves when the drift is over half of that
-  int32_t half_step = scandoubler_target_lines >> 5;
   int32_t trim = scandoubler_clock_trim;
-  if (scandoubler_trim_steps > half_step && trim < 16) // limit +-16 steps (about +-0.3%)
+  if (scandoubler_trim_steps > limit && trim < 16) // limit +-16 steps (about +-0.3%)
     trim++;
-  else if (scandoubler_trim_steps < -half_step && trim > -16)
+  else if (scandoubler_trim_steps < -limit && trim > -16)
     trim--;
-
-  if (trim != scandoubler_clock_trim)
-  {
-    uint32_t clkdiv_q8 = scandoubler_clkdiv_base_q8 + trim;
-    pio_sm_set_clkdiv_int_frac(PIO_VGA, SM_VGA, (uint16_t)(clkdiv_q8 >> 8), (uint8_t)(clkdiv_q8 & 0xff));
-    scandoubler_clock_trim = trim;
-  }
+  scandoubler_clock_trim = trim;
 
   scandoubler_trim_frames = 0;
   scandoubler_trim_steps = 0;
@@ -194,6 +246,7 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
   {
     vga_whole_frame = video_mode.whole_frame;
     scandoubler_target_lines = video_mode.whole_frame;
+    vga_scandoubler_set_clkdiv(scandoubler_clock_trim);
     return;
   }
 
@@ -231,6 +284,7 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
     if (next_total > 664)
       next_total = 664;
     vga_whole_frame = (uint16_t)next_total;
+    vga_scandoubler_set_clkdiv(scandoubler_clock_trim);
     scandoubler_stat_relocks++;
   }
   else
@@ -244,22 +298,43 @@ static inline void __attribute__((always_inline)) vga_scandoubler_genlock_step(v
     scandoubler_stat_period_us = period_us;
     scandoubler_stat_target_lines = scandoubler_target_lines;
 
-    // pixel clock is not changed frame by frame (no jitter): the steady drift is removed by the constant
-    // clock trim, the remaining phase error is absorbed by one-line steps of the frame length
     int32_t next_total = scandoubler_target_lines;
-    if (err_us > 32)
-    {
-      next_total--;
-      scandoubler_stat_shorter++;
-    }
-    else if (err_us < -32)
-    {
-      next_total++;
-      scandoubler_stat_longer++;
-    }
-    vga_whole_frame = (uint16_t)next_total;
 
-    vga_scandoubler_clock_trim_step(next_total - scandoubler_target_lines);
+    if (settings.scandoubler_genlock_pos == GENLOCK_CLOCK)
+    {
+      // constant frame length: the phase is held by the pixel clock, at most 4 divider steps around the trim
+      // (one 1/256 step moves the phase by about 4 us per frame); the trim follows the average step
+      int32_t clock_step = -err_us / 8;
+      if (clock_step > 4)
+        clock_step = 4;
+      if (clock_step < -4)
+        clock_step = -4;
+
+      vga_scandoubler_clock_trim_step(clock_step, (scandoubler_clkdiv_base_q8 >> 4) * 3 / 4);
+      vga_scandoubler_set_clkdiv(scandoubler_clock_trim + clock_step);
+    }
+    else
+    {
+      // pixel clock is not changed frame by frame (no jitter): the steady drift is removed by the constant
+      // clock trim, the remaining phase error is absorbed by one-line steps of the frame length
+      if (err_us > 32)
+      {
+        next_total--;
+        scandoubler_stat_shorter++;
+      }
+      else if (err_us < -32)
+      {
+        next_total++;
+        scandoubler_stat_longer++;
+      }
+
+      // window of base_q8 / 16 frames: one 1/256 divider step changes the drift by target / 16 line steps,
+      // the trim moves when the drift is over half of that
+      vga_scandoubler_clock_trim_step(next_total - scandoubler_target_lines, scandoubler_target_lines >> 5);
+      vga_scandoubler_set_clkdiv(scandoubler_clock_trim);
+    }
+
+    vga_whole_frame = (uint16_t)next_total;
   }
 }
 
@@ -286,22 +361,12 @@ static inline void __attribute__((always_inline)) vga_genlock_frame_setup(void)
     rem_line = v_sync_start + video_mode.v_sync_pulse - removed;
     break;
 
-  case GENLOCK_V_BACK_PORCH:
-    ins_line = scandoubler_target_lines - 1;
-    rem_line = scandoubler_target_lines - removed;
-    break;
-
-  case GENLOCK_FIRST_ACTIVE_LINE:
-    ins_line = 0;
-    rem_line = 0;
-    break;
-
   case GENLOCK_LAST_ACTIVE_LINE:
     ins_line = video_mode.v_visible_area - 1;
     rem_line = video_mode.v_visible_area - removed;
     break;
 
-  default: // GENLOCK_V_FRONT_PORCH
+  default: // GENLOCK_V_FRONT_PORCH, GENLOCK_CLOCK (relock lines only)
     if (removed > v_sync_start - video_mode.v_visible_area)
       removed = v_sync_start - video_mode.v_visible_area;
     ins_line = v_sync_start - 1;
@@ -327,6 +392,24 @@ static void __not_in_flash_func(dma_handler_vga)()
     vga_genlock_frame_setup();
     if (!video_output_blank)
       get_v_buf_out_pair(&scr_buffer, &scr_buffer_prev);
+
+    // frame blend of this frame: the classic color mix, or with the scandoubler the selected way
+    // (LINES and DOTS need both lines of a doubled pair, so with scanlines they fall back to MIX or MIX 3:1)
+    uint8_t frame_blend = settings.frame_blend;
+    bool frame_blend_3_1 = (frame_blend == FRAME_BLEND_MIX_3_1 || frame_blend == FRAME_BLEND_LINES_3_1 || frame_blend == FRAME_BLEND_DOTS_3_1);
+
+    if (scandoubler_blend_active && frame_blend == FRAME_BLEND_PATTERN)
+      vga_frame_blend = FRAME_BLEND_PATTERN; // shown with no signal too
+    else if (scr_buffer_prev == scr_buffer)
+      vga_frame_blend = FRAME_BLEND_OFF;
+    else if (scandoubler_blend_active && !capture_active)
+      vga_frame_blend = FRAME_BLEND_OFF; // the no signal screen is drawn into one buffer only
+    else if (scandoubler_blend_active)
+      vga_frame_blend = (scanlines_mode && settings.frame_blend >= FRAME_BLEND_LINES) ? (frame_blend_3_1 ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX) : settings.frame_blend;
+    else if (frame_blend_active)
+      vga_frame_blend = frame_blend_3_1 ? FRAME_BLEND_MIX_3_1 : FRAME_BLEND_MIX;
+    else
+      vga_frame_blend = FRAME_BLEND_OFF;
   }
 
   // nominal frame line: the genlock correction lines repeat or skip nominal lines at the selected place
@@ -452,6 +535,10 @@ static void __not_in_flash_func(dma_handler_vga)()
     break;
   }
 
+  // LINES, DOTS and PATTERN: both lines of a doubled pair are drawn, in alternate line buffers
+  if (vga_frame_blend >= FRAME_BLEND_LINES)
+    line = (vy & 1) ? 3 : 0;
+
   int active_buf_idx;
 
   switch (line)
@@ -541,7 +628,21 @@ static void __not_in_flash_func(dma_handler_vga)()
   uint32_t line_off = (uint32_t)scaled_y * rgbi_buf_stride;
   const uint8_t *scr_line = &scr_buffer[line_off];
   const uint8_t *scr_prev = &scr_buffer_prev[line_off];
-  bool do_blend = frame_blend_active && (scr_buffer_prev != scr_buffer);
+  uint8_t do_blend = vga_frame_blend;
+  bool odd_line = (vy & 1);
+
+  // LINES 3:1: the first line of a doubled pair shows the new frame, the second one MIX
+  if (do_blend == FRAME_BLEND_LINES_3_1)
+    do_blend = odd_line ? FRAME_BLEND_MIX : FRAME_BLEND_OFF;
+
+  // the second line of a doubled pair shows the previous frame (LINES) or the other half of the checkerboard (DOTS)
+  if ((do_blend == FRAME_BLEND_LINES || do_blend == FRAME_BLEND_DOTS) && odd_line)
+  {
+    const uint8_t *scr_tmp = scr_line;
+    scr_line = scr_prev;
+    scr_prev = scr_tmp;
+  }
+
   uint16_t *line_buf = (uint16_t *)v_out_dma_buf[active_buf_idx];
 
   // left margin
@@ -560,7 +661,7 @@ static void __not_in_flash_func(dma_handler_vga)()
     int post_cnt = h_visible_area - osd_mode.end_x;
 
     if (!osd_mode.full_width)
-      line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend);
+      line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, pre_cnt, do_blend, odd_line);
     else
       for (int x = pre_cnt; x--;)
         *line_buf++ = palette[0];
@@ -569,7 +670,7 @@ static void __not_in_flash_func(dma_handler_vga)()
       *line_buf++ = palette[*osd_line++];
 
     if (!osd_mode.full_width)
-      line_buf = render_rgbi_vga_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend);
+      line_buf = render_rgbi_vga_span(line_buf, scr_line + osd_mode.end_x, scr_prev + osd_mode.end_x, post_cnt, do_blend, odd_line);
     else
       for (int x = post_cnt; x--;)
         *line_buf++ = palette[0];
@@ -577,7 +678,7 @@ static void __not_in_flash_func(dma_handler_vga)()
   else
 #endif
   {
-    line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend);
+    line_buf = render_rgbi_vga_span(line_buf, scr_line, scr_prev, h_visible_area, do_blend, odd_line);
   }
 
   // right margin
@@ -679,6 +780,33 @@ void start_vga()
     }
   }
 
+  // VGA MIX 3:1 LUT: the nearest DAC level to 3/4 of the new and 1/4 of the previous color; the levels of
+  // the codes 0..3 come from the two channel resistors into the 75 Ohm monitor input (normal: 2, bright: 3)
+  float g_high = 1.0f / VGA_DAC_R_HIGH_BIT;
+  float g_low = 1.0f / VGA_DAC_R_LOW_BIT;
+  float g_all = g_high + g_low + 1.0f / 75;
+  const float dac_level[4] = {0.0f, g_low / g_all, g_high / g_all, (g_high + g_low) / g_all};
+
+  for (int c1 = 0; c1 < 16; c1++) // new frame
+  {
+    float y1 = dac_level[((c1 >> 3) & 1) ? 3 : 2];
+
+    for (int c2 = 0; c2 < 16; c2++) // previous frame
+    {
+      float y2 = dac_level[((c2 >> 3) & 1) ? 3 : 2];
+      uint8_t mix = 0;
+
+      for (int ch = 0; ch < 3; ch++) // B, G, R bits of RGBI, DAC codes at bits 4, 2, 0
+      {
+        float l1 = ((c1 >> ch) & 1) ? y1 : 0.0f;
+        float l2 = ((c2 >> ch) & 1) ? y2 : 0.0f;
+        mix |= (uint8_t)(vga_dac_nearest(l1 * 0.75f + l2 * 0.25f, dac_level) << (4 - ch * 2));
+      }
+
+      vga_blend_lut_3_1[(c1 << 4) | c2] = (uint8_t)(mix | (0 ^ video_mode.sync_polarity));
+    }
+  }
+
   // set VGA pins
   for (int i = VGA_PIN_D0; i < VGA_PIN_D0 + 8; i++)
   {
@@ -732,6 +860,7 @@ void start_vga()
 
   pio_sm_init(PIO_VGA, SM_VGA, offset, &c);
   scandoubler_clkdiv_base_q8 = PIO_VGA->sm[SM_VGA].clkdiv >> PIO_SM0_CLKDIV_FRAC_LSB; // clock trim base
+  scandoubler_clkdiv_q8 = scandoubler_clkdiv_base_q8;
   pio_sm_set_enabled(PIO_VGA, SM_VGA, true);
 
   // === DMA initialization (2 channels) ===
