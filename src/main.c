@@ -187,6 +187,10 @@ void loop()
       osd_state.needs_redraw = true;
   }
 
+  // the output hidden for a screen capture comes back once the host stops asking for frames
+  if (video_output_hidden && time_us_64() > video_output_hidden_until)
+    video_output_hidden = false;
+
   osd_update();
   handle_bootsel_button();
 

@@ -92,7 +92,7 @@ main {
   align-items: start;
 }
 
-main.disabled {
+.disabled {
   opacity: 0.4;
   pointer-events: none;
 }
@@ -187,23 +187,18 @@ dd {
   font-variant-numeric: tabular-nums;
 }
 
-details {
-  margin-top: 12px;
+#settings_box {
+  margin-bottom: 12px;
 }
 
-summary {
-  color: var(--muted);
-  cursor: pointer;
+#preview_run {
+  min-width: 80px;
 }
 
-pre {
-  max-height: 240px;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #0f1113;
-  font-size: 12px;
+/* sized by fitPreview() to the room left in the window, in screen pixels */
+#preview {
+  display: block;
+  margin: 0 auto;
 }
 </style>
 </head>
@@ -211,7 +206,11 @@ pre {
 <header>
   <h1>ZX RGB(I) to VGA/HDMI</h1>
   <div id="device" class="muted">Not connected</div>
+  <div id="message" class="muted"></div>
+  <button id="preview_run" class="primary" disabled>Start</button>
+  <div id="preview_info" class="muted"></div>
   <div class="actions">
+    <button id="settings_toggle">Settings ▴</button>
     <button id="save" disabled>Save to flash</button>
     <button id="connect" class="primary">Connect</button>
   </div>
@@ -221,9 +220,13 @@ pre {
   This browser has no Web Serial. Open the page in Chrome or Edge on a desktop computer.
 </p>
 
+<div id="settings_box">
 <main id="panels" class="disabled">
   <section>
     <h2>Output</h2>
+    <label class="row"><span>Video output</span>
+      <select data-key="out_type"><option value="0">HDMI</option><option value="1">VGA</option></select>
+    </label>
     <label class="row"><span>Video resolution</span><select data-key="mode"></select></label>
     <label class="row"><span>Line scandoubler (VGA)</span><input type="checkbox" data-key="scandoubler"></label>
     <label class="row"><span>Scanlines (VGA)</span><input type="checkbox" data-key="scanlines"></label>
@@ -287,15 +290,17 @@ pre {
     <dl id="stats"></dl>
   </section>
 </main>
+</div>
 
-<details id="log_box">
-  <summary>Serial log</summary>
-  <pre id="log"></pre>
-</details>
+<section id="preview_box">
+  <canvas id="preview" width="416" height="304"></canvas>
+</section>
 
 <script>
 // Web Serial link to the board's machine protocol (see src/serial_menu.c):
 //   "$get\n", "$set <key> <value>\n", "$save\n" -> key=value lines, then "$ok" or "$err"
+//   "$frame [full]\n" -> a "$frame <cap_mode> <width> <height> <stride> <frame_count>" line, the changed lines
+//   (see decodeFrame), then "$ok"
 class BoardLink {
   constructor(onLog, onClose) {
     this.onLog = onLog;
@@ -304,6 +309,8 @@ class BoardLink {
     this.writer = null;
     this.reader = null;
     this.pending = null;
+    this.frame = null; // the frame being received
+    this.image = null; // the picture the frames update
     this.queue = Promise.resolve();
     this.encoder = new TextEncoder();
   }
@@ -340,7 +347,7 @@ class BoardLink {
 
   async readLoop() {
     const decoder = new TextDecoder();
-    let text = '';
+    let rest = new Uint8Array(0);
 
     this.reader = this.port.readable.getReader();
     try {
@@ -348,13 +355,26 @@ class BoardLink {
         const { value, done } = await this.reader.read();
         if (done)
           break;
-        text += decoder.decode(value, { stream: true });
 
-        let end;
-        while ((end = text.indexOf('\n')) >= 0) {
-          this.handleLine(text.slice(0, end).replace(/\r$/, ''));
-          text = text.slice(end + 1);
+        const bytes = new Uint8Array(rest.length + value.length);
+        bytes.set(rest);
+        bytes.set(value, rest.length);
+
+        // lines, or the raw bytes of a frame
+        let pos = 0;
+        while (pos < bytes.length) {
+          if (this.frame) {
+            pos = this.decodeFrame(bytes, pos);
+            continue;
+          }
+
+          const end = bytes.indexOf(10, pos);
+          if (end < 0)
+            break;
+          this.handleLine(decoder.decode(bytes.subarray(pos, end)).replace(/\r$/, ''));
+          pos = end + 1;
         }
+        rest = bytes.slice(pos);
       }
     } catch (e) {
       this.onLog('Read error: ' + e.message);
@@ -383,8 +403,16 @@ class BoardLink {
   handleLine(line) {
     const cmd = this.pending;
     const pair = /^([a-z0-9_]+)=(.*)$/.exec(line);
+    const frame = /^\$frame (\d+) (\d+) (\d+) (\d+) (\d+)$/.exec(line);
 
-    if (cmd && (line === '$ok' || line === '$err'))
+    if (frame) {
+      const [capMode, width, height, stride, count] = frame.slice(1).map(Number);
+      let image = this.image;
+      if (!image || image.capMode !== capMode || image.width !== width || image.height !== height || image.stride !== stride)
+        image = this.image = { capMode, width, height, stride, data: new Uint8Array(height * stride) };
+      image.count = count;
+      this.frame = { image, y: 0, out: 0, lineLeft: 0, lit: 0, rep: 0, size: 0 };
+    } else if (cmd && (line === '$ok' || line === '$err'))
       this.finish(line === '$ok');
     else if (cmd && pair)
       cmd.values[pair[1]] = pair[2];
@@ -392,22 +420,71 @@ class BoardLink {
       this.onLog(line); // menu output or a late reply
   }
 
+  // Frame records: a skip byte (0..254: skip that many lines, then one line follows unless the last line is
+  // passed; 255: skip 255 lines), and the line in RLE: a control byte below 0x80 with (c + 1) literal bytes, or
+  // from 0x80 up with one byte repeated (c - 0x80 + 3) times. Gives the position after the bytes it used.
+  decodeFrame(bytes, pos) {
+    const f = this.frame;
+    const { data, height, stride } = f.image;
+
+    while (pos < bytes.length) {
+      const byte = bytes[pos++];
+      f.size++;
+
+      if (f.lineLeft === 0) {
+        f.y += byte;
+        if (byte !== 255 && f.y < height) {
+          f.out = f.y * stride;
+          f.lineLeft = stride;
+          f.y++;
+        }
+      } else if (f.lit) {
+        data[f.out++] = byte;
+        f.lit--;
+        f.lineLeft--;
+      } else if (f.rep) {
+        const n = Math.min(f.rep, f.lineLeft);
+        data.fill(byte, f.out, f.out + n);
+        f.out += n;
+        f.lineLeft -= n;
+        f.rep = 0;
+      } else if (byte < 0x80) {
+        f.lit = byte + 1;
+      } else {
+        f.rep = byte - 0x80 + 3;
+      }
+
+      if (f.lineLeft === 0 && f.y >= height) {
+        this.frame = null;
+        if (this.pending)
+          this.pending.frame = { ...f.image, size: f.size };
+        break;
+      }
+    }
+
+    return pos;
+  }
+
   finish(ok) {
     const cmd = this.pending;
 
     this.pending = null;
+    if (this.frame) { // a frame cut short by a timeout: its lines are not known
+      this.frame = null;
+      this.image = null;
+    }
     clearTimeout(cmd.timer);
-    cmd.resolve({ ok, values: cmd.values });
+    cmd.resolve({ ok, values: cmd.values, frame: cmd.frame });
   }
 
-  // Commands run one at a time; the promise gives { ok, values }
+  // Commands run one at a time; the promise gives { ok, values, frame }
   command(text, timeoutMs = 3000) {
     const run = () => new Promise((resolve) => {
       if (!this.port) {
         resolve({ ok: false, values: {} });
         return;
       }
-      this.pending = { values: {}, resolve, timer: 0 };
+      this.pending = { values: {}, frame: null, resolve, timer: 0 };
       this.pending.timer = setTimeout(() => {
         this.onLog('No reply to $' + text);
         this.finish(false);
@@ -423,7 +500,7 @@ class BoardLink {
 <script>
 // Configuration page: shows the board settings and sends changes as $set commands
 
-const OUTPUT_TYPES = ['DVI', 'VGA'];
+const OUTPUT_TYPES = ['HDMI', 'VGA'];
 
 // video_out_mode_t order (src/g_config.h); DVI offers the first two, VGA all but 720x576
 const VIDEO_MODES = [
@@ -440,8 +517,13 @@ const VIDEO_MODES = [
 // capture_mode_t order
 const CAPTURE_MODES = ['7 MHz RGBI', '3.5 MHz RGBI (DDR)', '14 MHz / 2 RGBI', '14 MHz mono'];
 
+// RGBI colors by the IRGB nibble
+const RGBI_COLORS = Array.from({ length: 16 }, (_, i) => {
+  const level = i & 8 ? 0xff : 0xcd;
+  return [i & 4 ? level : 0, i & 2 ? level : 0, i & 1 ? level : 0];
+});
+
 const POLL_MS = 1000;
-const LOG_LINES = 300;
 
 const $ = (sel) => document.querySelector(sel);
 const link = new BoardLink(log, onDisconnected);
@@ -451,12 +533,26 @@ const pendingSets = new Map(); // key -> value not sent yet (sliders send only t
 let sending = false;
 let polling = false;
 let dragging = null;
+let previewing = false;
+let previewLoop = false;
+let crop = null; // the part of the frame that was not black since Start
+const source = document.createElement('canvas'); // the cropped frame, a pixel per captured pixel
+const scaled = document.createElement('canvas'); // its whole multiple step of the sharp scaling
+source.width = 416;
+source.height = 304;
+
+// messages go to the browser console; notify() also shows one in the header for a few seconds
+let messageTimer = 0;
 
 function log(text) {
-  const pre = $('#log');
-  const lines = (pre.textContent + text + '\n').split('\n');
-  pre.textContent = lines.slice(-LOG_LINES - 1).join('\n');
-  pre.scrollTop = pre.scrollHeight;
+  console.log(text);
+}
+
+function notify(text) {
+  log(text);
+  $('#message').textContent = text;
+  clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => ($('#message').textContent = ''), 4000);
 }
 
 function num(key) {
@@ -485,6 +581,9 @@ function setup() {
 
   $('#connect').addEventListener('click', toggleConnection);
   $('#save').addEventListener('click', save);
+  $('#preview_run').addEventListener('click', () => (previewing ? stopPreview() : startPreview()));
+  $('#settings_toggle').addEventListener('click', () => showSettings($('#settings_box').hidden));
+  showSettings(localStorage.getItem('settings_hidden') !== '1');
 
   if (!BoardLink.supported()) {
     $('#unsupported').hidden = false;
@@ -492,6 +591,10 @@ function setup() {
   }
 
   document.addEventListener('pointerup', () => (dragging = null));
+  window.addEventListener('resize', fitPreview);
+  const resize = new ResizeObserver(fitPreview);
+  resize.observe($('#settings_box'));
+  resize.observe($('header'));
   setInterval(poll, POLL_MS);
 }
 
@@ -541,7 +644,7 @@ async function sendPending() {
 
     const reply = await link.command(`set ${key} ${value}`);
     if (!reply.ok)
-      log(`Rejected: ${key} = ${value}`);
+      notify(`Rejected: ${key} = ${value}`);
   }
 
   sending = false;
@@ -651,6 +754,163 @@ function renderStats() {
   }));
 }
 
+// ---- screen capture ----
+
+// frames one after another, as fast as the USB port gives them; the board outputs black meanwhile to send faster
+async function startPreview() {
+  previewing = true;
+  crop = null;
+  $('#preview_run').textContent = 'Stop';
+  setVideoOff(true);
+  if (previewLoop) // the last request of a stopped preview is still on the way
+    return;
+  previewLoop = true;
+
+  let full = true; // the first frame, and after a lost one, has all lines
+  let frames = 0;
+  let bytes = 0;
+  let since = performance.now();
+
+  while (previewing && link.connected) {
+    if (sending || pendingSets.size) { // settings go first
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
+    }
+
+    const reply = await link.command(full ? 'frame full' : 'frame', 5000);
+    full = !reply.ok || !reply.frame;
+    if (full)
+      continue;
+
+    const f = reply.frame;
+    drawFrame(f);
+
+    frames++;
+    bytes += f.size;
+
+    const now = performance.now();
+    const seconds = (now - since) / 1000;
+    if (seconds >= 1) {
+      $('#preview_info').textContent = `${(frames / seconds).toFixed(1)} fps · ${Math.round(bytes / frames)} B/frame`;
+      frames = 0;
+      bytes = 0;
+      since = now;
+    }
+  }
+
+  previewLoop = false;
+  if (previewing) // disconnected
+    stopPreview();
+}
+
+function showSettings(show) {
+  $('#settings_box').hidden = !show;
+  $('#settings_toggle').textContent = show ? 'Settings ▴' : 'Settings ▾';
+  localStorage.setItem('settings_hidden', show ? '0' : '1');
+}
+
+// the board turns the video back on by itself 2 s after the last frame
+function setVideoOff(off) {
+  if (link.connected)
+    link.command(`set video_off ${off ? 1 : 0}`);
+}
+
+function stopPreview() {
+  if (previewing)
+    setVideoOff(false);
+  previewing = false;
+  $('#preview_run').textContent = 'Start';
+  $('#preview_info').textContent = '';
+}
+
+function drawFrame(frame) {
+  const mono = frame.capMode === 3;
+  const image = new ImageData(frame.width, frame.height);
+  const px = image.data;
+  let o = 0;
+  let left = frame.width;
+  let right = -1;
+  let top = frame.height;
+  let bottom = -1;
+
+  for (let y = 0; y < frame.height; y++) {
+    const row = y * frame.stride;
+    for (let x = 0; x < frame.width; x++) {
+      const c = mono ? ((frame.data[row + (x >> 3)] >> (7 - (x & 7))) & 1) * 15 : (frame.data[row + (x >> 1)] >> ((x & 1) * 4)) & 0x0f;
+      const rgb = RGBI_COLORS[c];
+      px[o++] = rgb[0];
+      px[o++] = rgb[1];
+      px[o++] = rgb[2];
+      px[o++] = 255;
+      if (c & 7) { // not black
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+    }
+  }
+
+  // the black margins outside the picture are cut off: the crop only grows, and starts again with the frame size
+  if (!crop || crop.frameWidth !== frame.width || crop.frameHeight !== frame.height)
+    crop = { frameWidth: frame.width, frameHeight: frame.height, left, right, top, bottom, mono };
+  else
+    crop = { ...crop, left: Math.min(crop.left, left), right: Math.max(crop.right, right),
+      top: Math.min(crop.top, top), bottom: Math.max(crop.bottom, bottom) };
+
+  const all = crop.right < 0; // nothing but black yet
+  const x0 = all ? 0 : crop.left;
+  const y0 = all ? 0 : crop.top;
+  const w = all ? frame.width : crop.right - crop.left + 1;
+  const h = all ? frame.height : crop.bottom - crop.top + 1;
+
+  const resized = source.width !== w || source.height !== h;
+  if (resized) {
+    source.width = w;
+    source.height = h;
+  }
+  source.getContext('2d', { willReadFrequently: true }).putImageData(image, -x0, -y0, x0, y0, w, h);
+
+  if (resized)
+    fitPreview();
+  else
+    present();
+}
+
+// sharp scaling: nearest to a whole multiple of the frame, then smoothing only for the rest
+function present() {
+  const canvas = $('#preview');
+  const ctx = canvas.getContext('2d');
+  const sctx = scaled.getContext('2d');
+
+  scaled.width = source.width * Math.max(1, Math.floor(canvas.width / source.width));
+  scaled.height = source.height * Math.max(1, Math.floor(canvas.height / source.height));
+  sctx.imageSmoothingEnabled = false;
+  sctx.drawImage(source, 0, 0, scaled.width, scaled.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(scaled, 0, 0, canvas.width, canvas.height);
+}
+
+// the picture as large as the section width and the window height left below it allow
+function fitPreview() {
+  const canvas = $('#preview');
+  const box = $('#preview_box');
+  const style = getComputedStyle(box);
+  const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const below = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth) + parseFloat(getComputedStyle(document.body).paddingBottom);
+  const height = Math.max(150, window.innerHeight - (canvas.getBoundingClientRect().top + window.scrollY) - below - 1);
+  const pixelWidth = crop && crop.mono ? 0.5 : 1; // the mono pixel is half as wide
+  const scale = Math.min(width / (source.width * pixelWidth), height / source.height);
+  const cssWidth = Math.floor(source.width * pixelWidth * scale);
+  const cssHeight = Math.floor(source.height * scale);
+
+  canvas.style.width = `${cssWidth}px`;
+  canvas.style.height = `${cssHeight}px`;
+  canvas.width = Math.round(cssWidth * devicePixelRatio);
+  canvas.height = Math.round(cssHeight * devicePixelRatio);
+  present();
+}
+
 // ---- connection ----
 
 async function toggleConnection() {
@@ -663,7 +923,7 @@ async function toggleConnection() {
     await link.connect();
   } catch (e) {
     if (e.name !== 'NotFoundError') // the port chooser was closed
-      log('Connect failed: ' + e.message);
+      notify('Connect failed: ' + e.message);
     return;
   }
 
@@ -673,20 +933,23 @@ async function toggleConnection() {
   await refresh();
 
   if (!('fw' in values)) {
-    log('No reply: is the OSD menu open, or is the firmware older than the web protocol?');
+    notify('No reply: is the OSD menu open, or is the firmware older than the web protocol?');
     return;
   }
   $('#panels').classList.remove('disabled');
+  $('#preview_run').disabled = false;
   $('#save').disabled = false;
 }
 
 function onDisconnected() {
   log('Disconnected');
+  previewing = false;
   values = {};
   pendingSets.clear();
   $('#connect').textContent = 'Connect';
   $('#connect').classList.add('primary');
   $('#panels').classList.add('disabled');
+  $('#preview_run').disabled = true;
   $('#save').disabled = true;
   $('#device').textContent = 'Not connected';
 }
@@ -694,7 +957,7 @@ function onDisconnected() {
 async function save() {
   $('#save').disabled = true;
   const reply = await link.command('save', 8000);
-  log(reply.ok ? 'Settings saved to flash' : 'Save failed');
+  notify(reply.ok ? 'Settings saved to flash' : 'Save failed');
   $('#save').disabled = !link.connected;
 }
 

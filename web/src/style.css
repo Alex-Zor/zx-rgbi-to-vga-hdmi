@@ -85,7 +85,7 @@ main {
   align-items: start;
 }
 
-main.disabled {
+.disabled {
   opacity: 0.4;
   pointer-events: none;
 }
@@ -180,21 +180,16 @@ dd {
   font-variant-numeric: tabular-nums;
 }
 
-details {
-  margin-top: 12px;
+#settings_box {
+  margin-bottom: 12px;
 }
 
-summary {
-  color: var(--muted);
-  cursor: pointer;
+#preview_run {
+  min-width: 80px;
 }
 
-pre {
-  max-height: 240px;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #0f1113;
-  font-size: 12px;
+/* sized by fitPreview() to the room left in the window, in screen pixels */
+#preview {
+  display: block;
+  margin: 0 auto;
 }
