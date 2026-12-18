@@ -47,6 +47,7 @@ static uint32_t *v_out_sync_vsync;    // pre-filled V-sync line (V_SYNC + VH_SYN
 static uint16_t dvi_line_lead;  // front porch pixels before the H sync
 static uint16_t dvi_line_words; // DMA words (4 pixels each) of a line
 static uint16_t dvi_vis_words;  // DMA words before the visible area
+static uint32_t dvi_dma_words;  // DMA words of a line the line DMA is set to
 
 // ISR state (file-scope for reset in stop_dvi)
 static uint16_t y = 0;
@@ -320,7 +321,21 @@ static void __not_in_flash_func(dma_handler_dvi)()
       line_words += (dvi_line_steps > 0) ? 1 : -1;
     }
   }
-  dma_channel_set_trans_count(dma_ch0, line_words, false);
+
+  // The line DMA is running: a TRANS_COUNT write in the cycle it counts a transfer loses that count, and the line
+  // gets a word longer. So the length is written only when it changes, and right after a transfer (the next one
+  // is a DMA word, 40 clk_sys cycles, away).
+  if (line_words != dvi_dma_words)
+  {
+    dma_channel_hw_t *line_dma = dma_channel_hw_addr(dma_ch0);
+    uint32_t left = line_dma->transfer_count;
+
+    for (int i = 0; i < 64 && line_dma->transfer_count == left; i++)
+      ;
+
+    line_dma->transfer_count = line_words;
+    dvi_dma_words = line_words;
+  }
 
   uint16_t vy = scandoubler_frame_line(&dvi_frame, y);
   bool v_sync = (vy >= dvi_frame.v_sync_start && vy < (dvi_frame.v_sync_start + video_mode.v_sync_pulse));
@@ -478,6 +493,7 @@ void start_dvi()
 
   dvi_line_lead = (4 - ((video_mode.h_sync_pulse + h_back_porch) & 3)) & 3;
   dvi_line_words = whole_line / 4;
+  dvi_dma_words = dvi_line_words;
   dvi_vis_words = (dvi_line_lead + video_mode.h_sync_pulse + h_back_porch) / 4;
 
   dvi_whole_frame = video_mode.whole_frame;
